@@ -15,6 +15,9 @@
   a size that does not fit in size_t fails as out of memory instead of wrapping. On 32-bit targets
   (wasm) `cpt_dynp` on 65,536 points with 65,535 change points could otherwise allocate a table too
   short for what it writes; `l1` checks that its whole index fits before allocating.
+- `l1` PELT evaluates the candidates of a step four at a time, interleaving their wavelet-matrix
+  descents: 21–41% faster (CROPS with `l1` with it). The cost interface gains an optional batch
+  `eval_to`; results are unchanged.
 - `make test_core` with clang adds `-fsanitize=unsigned-integer-overflow`.
 - `make bench` covers PELT (l2, l1), Binseg and CROPS and reports medians of 3; performance changes are
   recorded in docs/HISTORY.md.

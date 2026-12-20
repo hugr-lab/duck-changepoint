@@ -17,6 +17,9 @@ typedef struct cpt_cost {
 	int (*init)(void *ctx, const double *x, int64_t n, char *err);
 	// Cost of segment [a, b).
 	double (*eval)(void *ctx, int64_t a, int64_t b);
+	// Optional batch form: out[j] = eval(a[j], b) for j < count, bit for bit. A cost provides it when
+	// evaluating several segments together is faster (l1 overlaps their index descents); NULL otherwise.
+	void (*eval_to)(void *ctx, const int64_t *a, int64_t count, int64_t b, double *out);
 	// Number of parameters estimated per segment (used by BIC/MBIC/AIC).
 	int n_params;
 	// Pruning constant of Killick et al. (2012) Theorem 3.1: C(a,s) + C(s,b) + K <= C(a,b).
@@ -42,6 +45,7 @@ void cpt_cost_destroy(cpt_cost *cost);
 void *cpt_cost_l1_alloc(void);
 int cpt_cost_l1_init(void *ctx, const double *x, int64_t n, char *err);
 double cpt_cost_l1_eval(void *ctx, int64_t a, int64_t b);
+void cpt_cost_l1_eval_to(void *ctx, const int64_t *a, int64_t count, int64_t b, double *out);
 void cpt_cost_l1_free(void *ctx);
 // The ranks the l1 index is built on, exposed for tests: rank[i] is the position of x[i] in increasing
 // order, ties broken by position (so the ranks are a permutation of 0..n-1), and sorted[r] the value of

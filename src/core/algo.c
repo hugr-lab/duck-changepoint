@@ -192,8 +192,9 @@ static double pelt_value(const pelt_ws *w, const cpt_cost *cost, cpt_penalty pen
 	return pen.mbic ? v + log((double)(t - s)) : v;
 }
 
-// F[t] and prev[t] from every live candidate; vals[] keeps the values for pruning.
-static void pelt_evaluate(pelt_ws *w, const cpt_cost *cost, cpt_penalty pen, int64_t t) {
+// F[t] and prev[t] from every live candidate (the first with the smallest value); vals[] keeps the
+// values for pruning. One eval() per candidate, for the costs without a batch form.
+static void pelt_evaluate_each(pelt_ws *w, const cpt_cost *cost, cpt_penalty pen, int64_t t) {
 	double best = INFINITY;
 	int64_t arg = 0;
 	for (int64_t j = 0; j < w->n_r; j++) {
@@ -205,6 +206,34 @@ static void pelt_evaluate(pelt_ws *w, const cpt_cost *cost, cpt_penalty pen, int
 	}
 	w->F[t] = best;
 	w->prev[t] = arg;
+}
+
+// The same through the cost's batch form (l1): every candidate is evaluated with eval_to, then F[s] and
+// the MBIC term are added as pelt_value adds them, candidates dead at t are masked, and the first with
+// the smallest value wins, so F[t], prev[t] and vals[] are those of pelt_evaluate_each.
+static void pelt_evaluate_batch(pelt_ws *w, const cpt_cost *cost, cpt_penalty pen, int64_t t) {
+	cost->eval_to(cost->ctx, w->R, w->n_r, t, w->vals);
+	double best = INFINITY;
+	int64_t arg = 0;
+	for (int64_t j = 0; j < w->n_r; j++) {
+		double v = w->F[w->R[j]] + w->vals[j];
+		v = pen.mbic ? v + log((double)(t - w->R[j])) : v;
+		w->vals[j] = t >= w->dead_from[j] ? INFINITY : v;
+		if (w->vals[j] + pen.beta < best) {
+			best = w->vals[j] + pen.beta;
+			arg = w->R[j];
+		}
+	}
+	w->F[t] = best;
+	w->prev[t] = arg;
+}
+
+static void pelt_evaluate(pelt_ws *w, const cpt_cost *cost, cpt_penalty pen, int64_t t) {
+	if (cost->eval_to) {
+		pelt_evaluate_batch(w, cost, pen, t);
+	} else {
+		pelt_evaluate_each(w, cost, pen, t);
+	}
 }
 
 // Pruning (Killick et al. 2012, Theorem 3.1): if F[s] + C(s,t) + K > F[t], then for every t' at

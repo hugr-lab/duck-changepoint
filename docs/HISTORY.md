@@ -3,11 +3,42 @@
 One entry for every change that affects speed, newest first. Each entry gives the `make bench` medians
 of 3 (one series per query) before and after, on the same machine, and the setup:
 
-- Machine: Apple M5 Pro (18 cores, 48 GB), macOS, other work running (load average 4–7).
+- Machine: Apple M5 Pro (18 cores, 48 GB), macOS, other work running (load average 3–7).
 - DuckDB 2.0.0 (Python package), defaults `threads = 18`, `memory_limit = 38.3 GiB`;
   `cpt_max_evaluations = 0` (set by bench.sql).
 
 Timings on a shared laptop vary by a few percent between runs; differences below about 5% are noise.
+
+## 2026-12-20: l1 PELT evaluates four candidates at a time
+
+Before: a308f78 (#15, on #14). After: the commit that adds this entry.
+
+An l1 evaluation is one descent of the wavelet matrix, ⌈log₂ n⌉ levels in which each level's
+position comes from a load at the level before. The descent is a chain of dependent loads, about
+2 ns per level here, and consecutive descents barely overlapped. PELT evaluates every candidate
+against the same end t, so the cost now has a batch form, `eval_to(a[], count, b)`, and l1 runs four
+descents level by level with their state in registers. Each descent does exactly the scalar steps,
+so the values are bit for bit those of `eval()` (checked in test_core). Per evaluation: 28 → 20 ns at
+1e5, 36 → 29 ns at 1e6. Tried and dropped: 2 lanes (no gain), 6 (no better than 4), 8 (spills
+registers, slower), lanes in an array (state goes through memory, slower than scalar), a
+branch-free step (no better), and packing each level's zero counts with zero-value prefix sums in
+12-byte records (40% slower). Memory is unchanged.
+
+| case | before | after |
+|---|---|---|
+| l2 PELT, 1e4, segments of 600 | 0.008 s | 0.007 s |
+| l2 PELT, 1e5, segments of 600 | 0.079 s | 0.078 s |
+| l2 PELT, 1e6, segments of 600 | 0.801 s | 0.813 s |
+| l2 PELT, 1e5, 3 changes | 2.220 s | 2.266 s |
+| l1 PELT, 1e5, segments of 600 | 0.687 s | 0.508 s |
+| l1 PELT, 1e6, segments of 600 | 8.968 s | 7.063 s |
+| l1 PELT, 1e5, 3 changes | 8.560 s | 5.063 s |
+| l2 Binseg, 1e6, 3 changes | 0.016 s | 0.016 s |
+| l1 Binseg, 1e6, 3 changes | 0.580 s | 0.574 s |
+| l2 CROPS, 1e5, segments of 600, β from 2 ln n to 20 ln n | 1.163 s | 1.161 s |
+
+Only l1 PELT changes (−21% to −41%); CROPS with l1 runs PELT and gains with it. l1 Binseg and Dynp
+still evaluate one segment at a time.
 
 ## 2026-12-20: radix sort for the l1 ranks
 

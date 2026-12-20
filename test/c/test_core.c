@@ -11,6 +11,7 @@
 //     -DCPT_FAULT_INJECTION, see src/include/cpt_alloc.h; leaks are caught by ASan/LSan and `leaks`)
 //   - work limits hit at every stage stop cleanly; invalid arguments are rejected
 //   - array allocations whose size overflows size_t fail as out of memory instead of wrapping
+//   - a cost's batch evaluation (eval_to) equals eval() bit for bit, for every count and remainder
 //   - the l1 ranks (radix sort) equal a qsort by (value, position), with ties, signed zeros and extremes
 //   - the online detector: its statistic, alarms and change estimates equal a naive recomputation over
 //     every candidate after every point; few candidates survive; the trained baseline is right; feeding in
@@ -418,6 +419,46 @@ static int test_size_overflow(void) {
 	return 5;
 }
 
+// eval_to must return exactly eval()'s values: PELT's results depend on it bit for bit.
+static int eval_to_matches(const cpt_cost *cost, int64_t n) {
+	int64_t a[23];
+	double got[23];
+	int ok = 1;
+	for (int64_t count = 0; count <= 23; count++) {
+		int64_t b = 1 + (int64_t)(uniform() * n);
+		for (int64_t j = 0; j < count; j++) {
+			a[j] = (int64_t)(uniform() * b); // unsorted, repeated starts allowed
+		}
+		cost->eval_to(cost->ctx, a, count, b, got);
+		for (int64_t j = 0; j < count; j++) {
+			double want = cost->eval(cost->ctx, a[j], b);
+			ok = ok && memcmp(&got[j], &want, sizeof(double)) == 0;
+		}
+	}
+	return ok;
+}
+
+static int test_eval_to(void) {
+	int checks = 0;
+	for (int iter = 0; iter < 80; iter++) {
+		cpt_cost_kind kind = (cpt_cost_kind)(iter % 4);
+		int64_t n = 1 + (int64_t)(uniform() * (iter < 40 ? 20 : 3000));
+		double *x = malloc(sizeof(double) * (size_t)n);
+		make_series(x, n, kind);
+		cpt_cost cost;
+		char err[CPT_ERR_LEN];
+		if (cpt_cost_create(kind, x, n, &cost, err) == 0) {
+			CHECK(!cost.eval_to || eval_to_matches(&cost, n), "cost %d n=%lld: eval_to differs from eval", kind,
+			      (long long)n);
+			CHECK(kind != CPT_COST_L1 || cost.eval_to, "l1 has no eval_to");
+			cpt_cost_destroy(&cost);
+			checks++;
+		}
+		free(x);
+	}
+	return checks;
+}
+
 static int test_invalid_arguments(void) {
 	char err[CPT_ERR_LEN];
 	cpt_cost cost;
@@ -806,6 +847,7 @@ int main(void) {
 	checks += test_interrupts();
 	checks += test_invalid_arguments();
 	checks += test_l1_ranks();
+	checks += test_eval_to();
 	checks += test_size_overflow();
 	checks += test_online_exact();
 	checks += test_online_pruning();
