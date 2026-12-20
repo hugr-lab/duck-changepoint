@@ -30,7 +30,7 @@ static int bkps_alloc(cpt_bkps *out, int64_t count, char *err) {
 	if (count == 0) {
 		return 0;
 	}
-	out->pos = (int64_t *)cpt_malloc(sizeof(int64_t) * (size_t)count);
+	out->pos = (int64_t *)cpt_malloc_array((size_t)count, sizeof(int64_t));
 	if (!out->pos) {
 		return out_of_memory(err, "the result");
 	}
@@ -161,11 +161,11 @@ static void pelt_ws_free(pelt_ws *w) {
 
 static int pelt_ws_alloc(pelt_ws *w, int64_t n, double beta, char *err) {
 	size_t n1 = (size_t)n + 1;
-	w->F = (double *)cpt_malloc(sizeof(double) * n1);
+	w->F = (double *)cpt_malloc_array(n1, sizeof(double));
 	w->prev = (int64_t *)cpt_calloc(n1, sizeof(int64_t));
-	w->R = (int64_t *)cpt_malloc(sizeof(int64_t) * n1);
-	w->dead_from = (int64_t *)cpt_malloc(sizeof(int64_t) * n1);
-	w->vals = (double *)cpt_malloc(sizeof(double) * n1);
+	w->R = (int64_t *)cpt_malloc_array(n1, sizeof(int64_t));
+	w->dead_from = (int64_t *)cpt_malloc_array(n1, sizeof(int64_t));
+	w->vals = (double *)cpt_malloc_array(n1, sizeof(double));
 	w->n_r = 0;
 	if (!w->F || !w->prev || !w->R || !w->dead_from || !w->vals) {
 		pelt_ws_free(w);
@@ -348,7 +348,7 @@ int cpt_binseg(const cpt_cost *cost, int64_t n, int64_t n_bkps, double pen, int6
 		return bkps_single(n, out, err);
 	}
 	// Segments are kept in position order; at most n / m of them can exist.
-	binseg_segment *segs = (binseg_segment *)cpt_malloc(sizeof(binseg_segment) * (size_t)(n / m + 1));
+	binseg_segment *segs = (binseg_segment *)cpt_malloc_array((size_t)(n / m + 1), sizeof(binseg_segment));
 	if (!segs) {
 		return out_of_memory(err, "the segment list");
 	}
@@ -402,9 +402,11 @@ static void dynp_ws_free(dynp_ws *w) {
 
 static int dynp_ws_alloc(dynp_ws *w, int64_t n, int64_t n_seg, char *err) {
 	w->n1 = (size_t)n + 1;
-	w->prev_row = (double *)cpt_malloc(sizeof(double) * w->n1);
-	w->cur_row = (double *)cpt_malloc(sizeof(double) * w->n1);
-	w->arg = (int64_t *)cpt_calloc(w->n1 * (size_t)n_seg, sizeof(int64_t));
+	w->prev_row = (double *)cpt_malloc_array(w->n1, sizeof(double));
+	w->cur_row = (double *)cpt_malloc_array(w->n1, sizeof(double));
+	// Where size_t is 32 bits, n1 * n_seg wraps for n = 65536, n_bkps = 65535 (65537 * 65536 = 2^32 + 65536),
+	// which would leave a table of 65536 entries for dynp_row to write past; saturated, the allocation fails.
+	w->arg = (int64_t *)cpt_calloc_array(cpt_size_mul(w->n1, (size_t)n_seg), sizeof(int64_t));
 	if (!w->prev_row || !w->cur_row || !w->arg) {
 		dynp_ws_free(w);
 		return out_of_memory(err, "the DP table");
@@ -505,7 +507,7 @@ static int grow(void **items, int64_t *cap, int64_t need, size_t elem, char *err
 	while (cap2 < need) {
 		cap2 *= 2;
 	}
-	void *p = cpt_realloc(*items, elem * (size_t)cap2);
+	void *p = cpt_realloc_array(*items, (size_t)cap2, elem);
 	if (!p) {
 		return out_of_memory(err, "the CROPS state");
 	}

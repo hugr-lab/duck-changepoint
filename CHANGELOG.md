@@ -11,6 +11,11 @@
 - Clearer error when `cpt_crops` gets a NULL `pen_min` or `pen_max`.
 - `l1`: the ranks behind the wavelet matrix come from a radix sort instead of `qsort`, about 7× faster
   for that step; `cpt_binseg(..., 'l1')` on 1e6 points is 13% faster. Results are unchanged.
+- Array sizes in the core are computed with a saturating multiply (`cpt_malloc_array` and friends), so
+  a size that does not fit in size_t fails as out of memory instead of wrapping. On 32-bit targets
+  (wasm) `cpt_dynp` on 65,536 points with 65,535 change points could otherwise allocate a table too
+  short for what it writes; `l1` checks that its whole index fits before allocating.
+- `make test_core` with clang adds `-fsanitize=unsigned-integer-overflow`.
 - `make bench` covers PELT (l2, l1), Binseg and CROPS and reports medians of 3; performance changes are
   recorded in docs/HISTORY.md.
 

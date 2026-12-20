@@ -70,15 +70,15 @@ static size_t at_least_one(int64_t n) {
 // Everything the index keeps. On failure the context holds whatever was allocated, for l1_free.
 static int alloc_index(l1_ctx *c, char *err) {
 	size_t n1 = (size_t)c->n + 1;
-	c->sorted = (double *)cpt_malloc(sizeof(double) * at_least_one(c->n));
-	c->total = (double *)cpt_malloc(sizeof(double) * n1);
+	c->sorted = (double *)cpt_malloc_array(at_least_one(c->n), sizeof(double));
+	c->total = (double *)cpt_malloc_array(n1, sizeof(double));
 	c->rank0 = (uint32_t **)cpt_calloc((size_t)c->levels, sizeof(uint32_t *));
 	c->psum = (double **)cpt_calloc((size_t)c->levels + 1, sizeof(double *));
 	c->zeros = (uint32_t *)cpt_calloc((size_t)c->levels, sizeof(uint32_t));
 	int ok = c->sorted && c->total && c->rank0 && c->psum && c->zeros;
 	for (int l = 0; ok && l < c->levels; l++) {
-		c->rank0[l] = (uint32_t *)cpt_malloc(sizeof(uint32_t) * n1);
-		c->psum[l + 1] = (double *)cpt_malloc(sizeof(double) * n1);
+		c->rank0[l] = (uint32_t *)cpt_malloc_array(n1, sizeof(uint32_t));
+		c->psum[l + 1] = (double *)cpt_malloc_array(n1, sizeof(double));
 		ok = c->rank0[l] && c->psum[l + 1];
 	}
 	if (!ok) {
@@ -129,8 +129,8 @@ static int radix_ws_alloc(radix_ws *w, int64_t n) {
 	w->cur = 0;
 	int ok = 1;
 	for (int i = 0; i < 2; i++) {
-		w->key[i] = (uint64_t *)cpt_malloc(sizeof(uint64_t) * at_least_one(n));
-		w->idx[i] = (uint32_t *)cpt_malloc(sizeof(uint32_t) * at_least_one(n));
+		w->key[i] = (uint64_t *)cpt_malloc_array(at_least_one(n), sizeof(uint64_t));
+		w->idx[i] = (uint32_t *)cpt_malloc_array(at_least_one(n), sizeof(uint32_t));
 		ok = ok && w->key[i] && w->idx[i];
 	}
 	return !ok;
@@ -228,8 +228,8 @@ static void build_level(l1_ctx *c, int l, const uint32_t *cur, uint32_t *next) {
 }
 
 static int build_levels(l1_ctx *c, const double *x, char *err) {
-	uint32_t *cur = (uint32_t *)cpt_malloc(sizeof(uint32_t) * at_least_one(c->n));
-	uint32_t *next = (uint32_t *)cpt_malloc(sizeof(uint32_t) * at_least_one(c->n));
+	uint32_t *cur = (uint32_t *)cpt_malloc_array(at_least_one(c->n), sizeof(uint32_t));
+	uint32_t *next = (uint32_t *)cpt_malloc_array(at_least_one(c->n), sizeof(uint32_t));
 	int rc = (!cur || !next) ? 1 : cpt_cost_l1_ranks(x, c->n, c->sorted, cur, err);
 	if (!cur || !next) {
 		snprintf(err, CPT_ERR_LEN, "out of memory building l1 index for n = %lld", (long long)c->n);
@@ -245,6 +245,21 @@ static int build_levels(l1_ctx *c, const double *x, char *err) {
 	return rc;
 }
 
+// Bytes per element for the index: per level a uint32 zero count and a double prefix sum.
+#define L1_LEVEL_BYTES (sizeof(uint32_t) + sizeof(double))
+
+// The whole index, levels * (n + 1) * 12 bytes, must be addressable: where size_t is 32 bits it is not
+// beyond about 1.5e7 points, and failing here saves allocating most levels first.
+static int index_fits(const l1_ctx *c, char *err) {
+	size_t bytes = cpt_size_mul(cpt_size_mul((size_t)c->levels, (size_t)c->n + 1), L1_LEVEL_BYTES);
+	if (bytes == SIZE_MAX) {
+		snprintf(err, CPT_ERR_LEN, "out of memory: the l1 index for n = %lld does not fit in the address space",
+		         (long long)c->n);
+		return 0;
+	}
+	return 1;
+}
+
 int cpt_cost_l1_init(void *ctx, const double *x, int64_t n, char *err) {
 	l1_ctx *c = (l1_ctx *)ctx;
 	if (n > (int64_t)UINT32_MAX - 1) {
@@ -253,7 +268,7 @@ int cpt_cost_l1_init(void *ctx, const double *x, int64_t n, char *err) {
 	}
 	c->n = n;
 	c->levels = levels_for(n);
-	if (alloc_index(c, err)) {
+	if (!index_fits(c, err) || alloc_index(c, err)) {
 		return 1;
 	}
 	fill_total(c, x);

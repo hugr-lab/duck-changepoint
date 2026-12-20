@@ -10,6 +10,7 @@
 //   - every allocation failing in turn gives an "out of memory" error and no leak (needs
 //     -DCPT_FAULT_INJECTION, see src/include/cpt_alloc.h; leaks are caught by ASan/LSan and `leaks`)
 //   - work limits hit at every stage stop cleanly; invalid arguments are rejected
+//   - array allocations whose size overflows size_t fail as out of memory instead of wrapping
 //   - the l1 ranks (radix sort) equal a qsort by (value, position), with ties, signed zeros and extremes
 //   - the online detector: its statistic, alarms and change estimates equal a naive recomputation over
 //     every candidate after every point; few candidates survive; the trained baseline is right; feeding in
@@ -17,6 +18,7 @@
 
 #include "algo.h"
 #include "cost.h"
+#include "cpt_alloc.h"
 #include "online.h"
 
 #include <float.h>
@@ -394,6 +396,26 @@ static int test_l1_ranks(void) {
 		free(x);
 	}
 	return checks;
+}
+
+// Sizes that overflow size_t saturate, and the allocation fails instead of returning a short block.
+static int test_size_overflow(void) {
+	size_t half = SIZE_MAX / 2 + 1;
+	CHECK(cpt_size_mul(half, 2) == SIZE_MAX && cpt_size_mul(2, half) == SIZE_MAX, "size product did not saturate");
+	CHECK(cpt_size_mul(SIZE_MAX, 0) == 0 && cpt_size_mul(0, SIZE_MAX) == 0 && cpt_size_mul(6, 7) == 42,
+	      "size product wrong");
+	CHECK(cpt_size_mul(cpt_size_mul(half, 2), 8) == SIZE_MAX, "a saturated product did not stay saturated");
+	CHECK(cpt_malloc_array(half, 2) == NULL && cpt_calloc_array(half, 2) == NULL &&
+	          cpt_realloc_array(NULL, half, 2) == NULL,
+	      "an overflowing array allocation succeeded");
+	void *p = cpt_malloc_array(4, sizeof(double));
+	void *q = cpt_calloc_array(4, sizeof(double));
+	void *r = cpt_realloc_array(NULL, 4, sizeof(double));
+	CHECK(p && q && r, "a small array allocation failed");
+	free(p);
+	free(q);
+	free(r);
+	return 5;
 }
 
 static int test_invalid_arguments(void) {
@@ -784,6 +806,7 @@ int main(void) {
 	checks += test_interrupts();
 	checks += test_invalid_arguments();
 	checks += test_l1_ranks();
+	checks += test_size_overflow();
 	checks += test_online_exact();
 	checks += test_online_pruning();
 	checks += test_online_training();

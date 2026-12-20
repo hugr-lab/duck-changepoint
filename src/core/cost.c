@@ -44,8 +44,8 @@ static double mean_of(const double *x, int64_t n) {
 
 static int prefix_init(prefix_ctx *c, const double *x, int64_t n, int centre, char *err) {
 	c->n = n;
-	c->s1 = (double *)cpt_malloc(sizeof(double) * (size_t)(n + 1));
-	c->s2 = (double *)cpt_malloc(sizeof(double) * (size_t)(n + 1));
+	c->s1 = (double *)cpt_malloc_array((size_t)n + 1, sizeof(double));
+	c->s2 = (double *)cpt_malloc_array((size_t)n + 1, sizeof(double));
 	if (!c->s1 || !c->s2) {
 		snprintf(err, CPT_ERR_LEN, "out of memory allocating prefix sums for n = %lld", (long long)n);
 		return 1; // the caller frees the context, and with it whichever array was allocated
