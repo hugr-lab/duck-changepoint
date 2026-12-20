@@ -13,6 +13,7 @@
 //   - array allocations whose size overflows size_t fail as out of memory instead of wrapping
 //   - a cost's batch evaluations (eval_to, eval_from) equal eval() bit for bit, for every count and
 //     remainder, and Binseg and Dynp through them give the segmentations they give with eval() alone
+//   - CROPS (shared PELT sweeps) equals the plain sequential search, entry for entry and bit for bit
 //   - the l1 ranks (radix sort) equal a qsort by (value, position), with ties, signed zeros and extremes
 //   - the online detector: its statistic, alarms and change estimates equal a naive recomputation over
 //     every candidate after every point; few candidates survive; the trained baseline is right; feeding in
@@ -527,6 +528,110 @@ static int test_eval_to(void) {
 	return checks;
 }
 
+// The CROPS search as it was before shared sweeps: one cpt_pelt per penalty, depth first, entries merged by
+// change point count. The reference for cpt_crops.
+typedef struct {
+	double b0, b1;
+	int64_t i0, i1;
+} ref_interval;
+
+static int64_t ref_add(cpt_crops_entry *e, int64_t *count, const cpt_cost *cost, cpt_bkps b, double beta) {
+	for (int64_t i = 0; i < *count; i++) {
+		if (e[i].bkps.count == b.count) {
+			e[i].penalty = fmin(e[i].penalty, beta);
+			cpt_bkps_free(&b);
+			return i;
+		}
+	}
+	e[*count] = (cpt_crops_entry) {beta, cpt_segmentation_cost(cost, &b), b};
+	return (*count)++;
+}
+
+static int64_t ref_run(cpt_crops_entry *e, int64_t *count, const cpt_cost *cost, int64_t n, double beta,
+                       int64_t min_size) {
+	cpt_bkps b;
+	char err[CPT_ERR_LEN];
+	CHECK(cpt_pelt(cost, n, (cpt_penalty) {beta, 0}, min_size, NULL, &b, err) == 0, "reference pelt: %s", err);
+	return ref_add(e, count, cost, b, beta);
+}
+
+static int ref_cmp(const void *pa, const void *pb) {
+	const cpt_crops_entry *a = pa, *b = pb;
+	if (a->penalty != b->penalty) {
+		return a->penalty < b->penalty ? -1 : 1;
+	}
+	return (a->bkps.count < b->bkps.count) - (a->bkps.count > b->bkps.count);
+}
+
+static int64_t ref_crops(const cpt_cost *cost, int64_t n, double lo, double hi, int64_t min_size,
+                         cpt_crops_entry *e) {
+	int64_t count = 0, top = 0;
+	ref_interval *st = malloc(sizeof(ref_interval) * (size_t)(2 * n + 4));
+	int64_t i_lo = ref_run(e, &count, cost, n, lo, min_size);
+	if (hi > lo) {
+		st[top++] = (ref_interval) {lo, hi, i_lo, ref_run(e, &count, cost, n, hi, min_size)};
+	}
+	while (top > 0) {
+		ref_interval iv = st[--top];
+		int64_t m0 = e[iv.i0].bkps.count - 1, m1 = e[iv.i1].bkps.count - 1;
+		double b = m0 > m1 + 1 ? (e[iv.i1].cost - e[iv.i0].cost) / (double)(m0 - m1) : NAN;
+		if (!(b > iv.b0 && b < iv.b1)) {
+			continue;
+		}
+		int64_t i = ref_run(e, &count, cost, n, b, min_size), m = e[i].bkps.count - 1;
+		if (m != m0 && m != m1) {
+			st[top++] = (ref_interval) {iv.b0, b, iv.i0, i};
+			st[top++] = (ref_interval) {b, iv.b1, i, iv.i1};
+		}
+	}
+	free(st);
+	qsort(e, (size_t)count, sizeof(cpt_crops_entry), ref_cmp);
+	return count;
+}
+
+static int same_entry(const cpt_crops_entry *a, const cpt_crops_entry *b) {
+	return memcmp(&a->penalty, &b->penalty, sizeof(double)) == 0 && memcmp(&a->cost, &b->cost, sizeof(double)) == 0 &&
+	       a->bkps.count == b->bkps.count &&
+	       memcmp(a->bkps.pos, b->bkps.pos, sizeof(int64_t) * (size_t)a->bkps.count) == 0;
+}
+
+static int crops_matches(const cpt_cost *cost, int64_t n, double lo, double hi, int64_t min_size) {
+	cpt_crops_entry *want = malloc(sizeof(cpt_crops_entry) * (size_t)(n + 2)), *got = NULL;
+	int64_t n_want = ref_crops(cost, n, lo, hi, min_size, want), n_got = 0;
+	char err[CPT_ERR_LEN];
+	int ok = cpt_crops(cost, n, lo, hi, min_size, NULL, &got, &n_got, err) == 0 && n_got == n_want;
+	for (int64_t i = 0; ok && i < n_got; i++) {
+		ok = same_entry(&got[i], &want[i]);
+	}
+	cpt_crops_free(got, n_got);
+	cpt_crops_free(want, n_want);
+	return ok;
+}
+
+// Every cost, penalty ranges from narrow to wide (many sweeps of up to four runs), min_size 1 and 3.
+static int test_crops_shared(void) {
+	int checks = 0;
+	for (int iter = 0; iter < 48; iter++) {
+		cpt_cost_kind kind = (cpt_cost_kind)(iter % 4);
+		int64_t n = 50 + (int64_t)(uniform() * 1500);
+		double *x = malloc(sizeof(double) * (size_t)n);
+		make_series(x, n, kind);
+		cpt_cost cost;
+		char err[CPT_ERR_LEN];
+		if (cpt_cost_create(kind, x, n, &cost, err) == 0) {
+			double lo = 0.2 + uniform() * 5, hi = lo * (1 + uniform() * 60);
+			CHECK(crops_matches(&cost, n, lo, hi, 1 + 2 * (iter / 4 % 2)), "cost %d n=%lld [%g, %g]: CROPS differs",
+			      kind, (long long)n, lo, hi);
+			CHECK(crops_matches(&cost, n, lo, lo, 1), "cost %d n=%lld: CROPS with pen_min = pen_max differs", kind,
+			      (long long)n);
+			cpt_cost_destroy(&cost);
+			checks += 2;
+		}
+		free(x);
+	}
+	return checks;
+}
+
 static int test_invalid_arguments(void) {
 	char err[CPT_ERR_LEN];
 	cpt_cost cost;
@@ -916,6 +1021,7 @@ int main(void) {
 	checks += test_invalid_arguments();
 	checks += test_l1_ranks();
 	checks += test_eval_to();
+	checks += test_crops_shared();
 	checks += test_size_overflow();
 	checks += test_online_exact();
 	checks += test_online_pruning();

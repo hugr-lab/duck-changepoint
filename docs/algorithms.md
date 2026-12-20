@@ -64,3 +64,14 @@ Optimal segmentations with the same number of change points have the same Q, so 
 de-duplicated by count. Each entry keeps the smallest β at which PELT returned it.
 CROPS depends on PELT being exact. Before the min_size fix above, sub-optimal PELT answers made
 CROPS skip parts of the envelope with the `normal` cost (where m ≥ 2).
+
+**Shared sweeps.** The search is depth first. An interval's β_int depends only on the interval and the
+costs of its two segmentations, which never change, so when the search needs a PELT result, the runs
+of the next intervals on its stack are known too. In practice these are the two halves just pushed:
+every older interval was run in an earlier sweep, and the next ones depend on these two results. For
+costs with a batch form (`l1`), those two runs go through one sweep over t (`pelt_many`). At each step
+the union of their candidates is evaluated once, since C(s, t) does not depend on β and runs at
+nearby penalties keep nearly the same candidates. Each run then admits, evaluates, charges and prunes
+as a single PELT run, and the search uses the results in its own order. Runs, results and entries are
+the same as before (`test_core` compares them bit for bit with the sequential search). An `l2`
+evaluation is cheaper than building the union, so `l2`, `normal` and `poisson` keep one run at a time.
