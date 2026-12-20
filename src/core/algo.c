@@ -311,6 +311,49 @@ typedef struct {
 	double gain;
 } binseg_segment;
 
+// Split points per batch call: the arrays live on the stack, so the loop allocates nothing.
+#define BINSEG_CHUNK 64
+
+// Splits s in [lo, hi] (at most BINSEG_CHUNK) through the cost's batch forms: both halves are evaluated
+// as by eval() in binseg_scan's loop and summed in the same order, so best and split are the same.
+static void binseg_scan_chunk(const cpt_cost *cost, binseg_segment *seg, int64_t lo, int64_t hi, double *best) {
+	int64_t s[BINSEG_CHUNK];
+	double left[BINSEG_CHUNK], right[BINSEG_CHUNK];
+	int64_t count = hi - lo + 1;
+	for (int64_t j = 0; j < count; j++) {
+		s[j] = lo + j;
+	}
+	cost->eval_from(cost->ctx, seg->a, s, count, left);
+	cost->eval_to(cost->ctx, s, count, seg->b, right);
+	for (int64_t j = 0; j < count; j++) {
+		double v = left[j] + right[j];
+		if (v < *best) {
+			*best = v;
+			seg->split = s[j];
+		}
+	}
+}
+
+// The smallest C(a, s) + C(s, b) over the admissible s, the leftmost on ties, with seg->split set to it.
+static double binseg_scan(const cpt_cost *cost, int64_t m, binseg_segment *seg) {
+	double best = INFINITY;
+	int64_t last = seg->b - m;
+	if (cost->eval_to && cost->eval_from) {
+		for (int64_t lo = seg->a + m; lo <= last; lo += BINSEG_CHUNK) {
+			binseg_scan_chunk(cost, seg, lo, last - lo < BINSEG_CHUNK ? last : lo + BINSEG_CHUNK - 1, &best);
+		}
+		return best;
+	}
+	for (int64_t s = seg->a + m; s <= last; s++) {
+		double v = cost->eval(cost->ctx, seg->a, s) + cost->eval(cost->ctx, s, seg->b);
+		if (v < best) {
+			best = v;
+			seg->split = s;
+		}
+	}
+	return best;
+}
+
 static int binseg_best_split(const cpt_cost *cost, int64_t m, binseg_segment *seg, cpt_budget *budget, char *err) {
 	seg->split = -1;
 	seg->gain = -INFINITY;
@@ -318,15 +361,7 @@ static int binseg_best_split(const cpt_cost *cost, int64_t m, binseg_segment *se
 		return 0;
 	}
 	double whole = cost->eval(cost->ctx, seg->a, seg->b);
-	double best = INFINITY;
-	for (int64_t s = seg->a + m; s <= seg->b - m; s++) {
-		double v = cost->eval(cost->ctx, seg->a, s) + cost->eval(cost->ctx, s, seg->b);
-		if (v < best) {
-			best = v;
-			seg->split = s;
-		}
-	}
-	seg->gain = whole - best;
+	seg->gain = whole - binseg_scan(cost, m, seg);
 	return budget_charge(budget, cost, 1 + 2 * (seg->b - seg->a - 2 * m + 1), err);
 }
 
