@@ -467,7 +467,7 @@ static int binseg_batch_matches(const cpt_cost *cost, int64_t n) {
 	int ok = 1;
 	for (int64_t min_size = 1; min_size <= 4; min_size++) {
 		for (int64_t n_bkps = -1; n_bkps <= 3; n_bkps += 2) {
-			cpt_bkps x, y;
+			cpt_bkps x = {0}, y = {0}; // freed below even when the calls are skipped or fail
 			ok = ok && cpt_binseg(cost, n, n_bkps, 4.0, min_size, NULL, &x, err) == 0 &&
 			     cpt_binseg(&each, n, n_bkps, 4.0, min_size, NULL, &y, err) == 0 && x.count == y.count &&
 			     (x.count == 0 || memcmp(x.pos, y.pos, sizeof(int64_t) * (size_t)x.count) == 0);
@@ -489,7 +489,7 @@ static int dynp_batch_matches(const cpt_cost *cost, int64_t n) {
 	int ok = 1;
 	for (int64_t min_size = 1; min_size <= 3; min_size++) {
 		for (int64_t n_bkps = 0; n_bkps <= 3 && (n_bkps + 1) * min_size <= np; n_bkps++) {
-			cpt_bkps x, y;
+			cpt_bkps x = {0}, y = {0}; // freed below even when the calls are skipped or fail
 			ok = ok && cpt_dynp(cost, np, n_bkps, min_size, NULL, &x, err) == 0 &&
 			     cpt_dynp(&each, np, n_bkps, min_size, NULL, &y, err) == 0 && x.count == y.count &&
 			     memcmp(x.pos, y.pos, sizeof(int64_t) * (size_t)x.count) == 0;
