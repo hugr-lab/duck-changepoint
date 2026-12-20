@@ -9,6 +9,10 @@
   (`make crap`, checked in CI; previously 11 functions were at or above 10, the worst at 35).
 - Out-of-memory paths are tested by fault injection in `test_core`, and checked for leaks.
 - Clearer error when `cpt_crops` gets a NULL `pen_min` or `pen_max`.
+- `l1`: the ranks behind the wavelet matrix come from a radix sort instead of `qsort`, about 7× faster
+  for that step; `cpt_binseg(..., 'l1')` on 1e6 points is 13% faster. Results are unchanged.
+- `make bench` covers PELT (l2, l1), Binseg and CROPS and reports medians of 3; performance changes are
+  recorded in docs/HISTORY.md.
 
 ## 0.1.0 (2026-11-02)
 

@@ -8,6 +8,9 @@
 // With len = b - a, k = (len - 1) / 2, median m = k-th smallest, below = sum of the k smallest:
 //   C(a, b) = (m * k - below) + ((total - below - m) - m * (len - k - 1))
 //
+// The ranks come from an LSD radix sort of order-preserving 64-bit keys (one counting pass per byte,
+// skipping bytes that are equal in every key), stable so that ties keep their positions.
+//
 // Memory: ceil(log2 n) levels of (uint32 + double) per element, about 240 MB at n = 1e6.
 
 #include "cost.h"
@@ -27,20 +30,6 @@ typedef struct {
 	uint32_t *zeros;  // zeros[l] = total zeros at level l
 	double **psum;    // psum[l][i] = prefix sum of values in the order entering level l (l >= 1)
 } l1_ctx;
-
-typedef struct {
-	double v;
-	int64_t i;
-} value_index;
-
-static int cmp_value_index(const void *pa, const void *pb) {
-	const value_index *a = (const value_index *)pa;
-	const value_index *b = (const value_index *)pb;
-	if (a->v != b->v) {
-		return a->v < b->v ? -1 : 1;
-	}
-	return (a->i > b->i) - (a->i < b->i);
-}
 
 void *cpt_cost_l1_alloc(void) {
 	return cpt_calloc(1, sizeof(l1_ctx));
@@ -105,22 +94,115 @@ static void fill_total(l1_ctx *c, const double *x) {
 	}
 }
 
-// sorted[] gets the values in rank order and rank[i] the rank of x[i].
-static int rank_values(l1_ctx *c, const double *x, uint32_t *rank, char *err) {
-	value_index *vi = (value_index *)cpt_malloc(sizeof(value_index) * at_least_one(c->n));
-	if (!vi) {
-		snprintf(err, CPT_ERR_LEN, "out of memory ranking %lld values", (long long)c->n);
+//===--------------------------------------------------------------------===//
+// Ranks: LSD radix sort of (key, index) pairs
+//===--------------------------------------------------------------------===//
+
+// An unsigned key in the order of the doubles: non-negatives get the sign bit set, negatives have all
+// bits flipped. -0.0 takes the key of +0.0, since the two compare equal and must tie by position.
+static uint64_t order_key(double v) {
+	uint64_t bits;
+	memcpy(&bits, &v, sizeof(bits));
+	bits = v == 0 ? 0 : bits;
+	uint64_t sign = (uint64_t)1 << 63;
+	return bits ^ ((bits & sign) ? ~(uint64_t)0 : sign);
+}
+
+#define RADIX_PASSES 8
+
+typedef struct {
+	uint64_t *key[2];
+	uint32_t *idx[2];
+	int64_t n;
+	int cur; // the buffer holding the current order
+} radix_ws;
+
+static void radix_ws_free(radix_ws *w) {
+	for (int i = 0; i < 2; i++) {
+		free(w->key[i]);
+		free(w->idx[i]);
+	}
+}
+
+static int radix_ws_alloc(radix_ws *w, int64_t n) {
+	w->n = n;
+	w->cur = 0;
+	int ok = 1;
+	for (int i = 0; i < 2; i++) {
+		w->key[i] = (uint64_t *)cpt_malloc(sizeof(uint64_t) * at_least_one(n));
+		w->idx[i] = (uint32_t *)cpt_malloc(sizeof(uint32_t) * at_least_one(n));
+		ok = ok && w->key[i] && w->idx[i];
+	}
+	return !ok;
+}
+
+// counts[d][v]: keys whose byte d is v, for every byte in one pass.
+static void radix_count(const uint64_t *key, int64_t n, size_t counts[RADIX_PASSES][256]) {
+	memset(counts, 0, sizeof(size_t) * RADIX_PASSES * 256);
+	for (int64_t i = 0; i < n; i++) {
+		for (int d = 0; d < RADIX_PASSES; d++) {
+			counts[d][(key[i] >> (8 * d)) & 0xFF]++;
+		}
+	}
+}
+
+// Turns the counts of one byte into start offsets. Returns 0 when every key has the same byte there,
+// so the pass would leave the order unchanged and can be skipped.
+static int radix_offsets(size_t *count, int64_t n) {
+	size_t sum = 0;
+	int distinct = 0;
+	for (int v = 0; v < 256; v++) {
+		size_t c = count[v];
+		distinct += c != 0;
+		count[v] = sum;
+		sum += c;
+	}
+	return n > 0 && distinct > 1;
+}
+
+// One stable counting pass on byte d, from buffer cur to the other one.
+static void radix_pass(radix_ws *w, size_t *offset, int d) {
+	const uint64_t *key = w->key[w->cur];
+	const uint32_t *idx = w->idx[w->cur];
+	uint64_t *key2 = w->key[1 - w->cur];
+	uint32_t *idx2 = w->idx[1 - w->cur];
+	for (int64_t i = 0; i < w->n; i++) {
+		size_t to = offset[(key[i] >> (8 * d)) & 0xFF]++;
+		key2[to] = key[i];
+		idx2[to] = idx[i];
+	}
+	w->cur = 1 - w->cur;
+}
+
+// Sorts by key from the index order; stability breaks ties by position.
+static void radix_sort(radix_ws *w, const double *x) {
+	for (int64_t i = 0; i < w->n; i++) {
+		w->key[0][i] = order_key(x[i]);
+		w->idx[0][i] = (uint32_t)i;
+	}
+	size_t counts[RADIX_PASSES][256];
+	radix_count(w->key[0], w->n, counts);
+	for (int d = 0; d < RADIX_PASSES; d++) {
+		if (radix_offsets(counts[d], w->n)) {
+			radix_pass(w, counts[d], d);
+		}
+	}
+}
+
+int cpt_cost_l1_ranks(const double *x, int64_t n, double *sorted, uint32_t *rank, char *err) {
+	radix_ws w;
+	if (radix_ws_alloc(&w, n)) {
+		radix_ws_free(&w);
+		snprintf(err, CPT_ERR_LEN, "out of memory ranking %lld values", (long long)n);
 		return 1;
 	}
-	for (int64_t i = 0; i < c->n; i++) {
-		vi[i] = (value_index) {x[i], i};
+	radix_sort(&w, x);
+	const uint32_t *order = w.idx[w.cur];
+	for (int64_t r = 0; r < n; r++) {
+		sorted[r] = x[order[r]];
+		rank[order[r]] = (uint32_t)r;
 	}
-	qsort(vi, (size_t)c->n, sizeof(value_index), cmp_value_index);
-	for (int64_t r = 0; r < c->n; r++) {
-		c->sorted[r] = vi[r].v;
-		rank[vi[r].i] = (uint32_t)r;
-	}
-	free(vi);
+	radix_ws_free(&w);
 	return 0;
 }
 
@@ -148,7 +230,7 @@ static void build_level(l1_ctx *c, int l, const uint32_t *cur, uint32_t *next) {
 static int build_levels(l1_ctx *c, const double *x, char *err) {
 	uint32_t *cur = (uint32_t *)cpt_malloc(sizeof(uint32_t) * at_least_one(c->n));
 	uint32_t *next = (uint32_t *)cpt_malloc(sizeof(uint32_t) * at_least_one(c->n));
-	int rc = (!cur || !next) ? 1 : rank_values(c, x, cur, err);
+	int rc = (!cur || !next) ? 1 : cpt_cost_l1_ranks(x, c->n, c->sorted, cur, err);
 	if (!cur || !next) {
 		snprintf(err, CPT_ERR_LEN, "out of memory building l1 index for n = %lld", (long long)c->n);
 	}

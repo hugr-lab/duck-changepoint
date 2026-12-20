@@ -10,6 +10,7 @@
 //   - every allocation failing in turn gives an "out of memory" error and no leak (needs
 //     -DCPT_FAULT_INJECTION, see src/include/cpt_alloc.h; leaks are caught by ASan/LSan and `leaks`)
 //   - work limits hit at every stage stop cleanly; invalid arguments are rejected
+//   - the l1 ranks (radix sort) equal a qsort by (value, position), with ties, signed zeros and extremes
 //   - the online detector: its statistic, alarms and change estimates equal a naive recomputation over
 //     every candidate after every point; few candidates survive; the trained baseline is right; feeding in
 //     any chunking with encode/decode in between gives identical results; corrupt states are rejected
@@ -18,6 +19,7 @@
 #include "cost.h"
 #include "online.h"
 
+#include <float.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -320,6 +322,76 @@ static int test_interrupts(void) {
 			CHECK(rc == CPT_INTERRUPTED && strcmp(err, "interrupted") == 0 && c.calls == stop_at,
 			      "cost %d, stop at %d: rc=%d calls=%d %s", kind, stop_at, rc, c.calls, err);
 		}
+	}
+	return checks;
+}
+
+// The l1 ranks must order by value and break ties by position, as the qsort it replaced did; -0.0 and
+// +0.0 compare equal, so they tie.
+typedef struct {
+	double v;
+	int64_t i;
+} value_index;
+
+static int cmp_value_index(const void *pa, const void *pb) {
+	const value_index *a = pa, *b = pb;
+	if (a->v != b->v) {
+		return a->v < b->v ? -1 : 1;
+	}
+	return (a->i > b->i) - (a->i < b->i);
+}
+
+static int ranks_match(const double *x, int64_t n) {
+	value_index *vi = malloc(sizeof(value_index) * (size_t)(n + 1));
+	double *sorted = malloc(sizeof(double) * (size_t)(n + 1));
+	uint32_t *rank = malloc(sizeof(uint32_t) * (size_t)(n + 1));
+	char err[CPT_ERR_LEN];
+	int ok = cpt_cost_l1_ranks(x, n, sorted, rank, err) == 0;
+	for (int64_t i = 0; i < n; i++) {
+		vi[i] = (value_index) {x[i], i};
+	}
+	qsort(vi, (size_t)n, sizeof(value_index), cmp_value_index);
+	for (int64_t r = 0; ok && r < n; r++) {
+		// bitwise, so that -0.0 and +0.0 are told apart
+		ok = rank[vi[r].i] == (uint32_t)r && memcmp(&sorted[r], &vi[r].v, sizeof(double)) == 0;
+	}
+	free(vi);
+	free(sorted);
+	free(rank);
+	return ok;
+}
+
+static const double SPECIAL[] = {0.0, -0.0, DBL_MAX, -DBL_MAX, DBL_MIN, -DBL_MIN, 4.9e-324, -4.9e-324, 1.0, -1.0, 0.5};
+#define N_SPECIAL ((int64_t)(sizeof(SPECIAL) / sizeof(SPECIAL[0])))
+
+// kind 0: specials only (ties everywhere), 1: small integers (most key bytes equal: skipped passes),
+// 2: specials mixed with normals, 3: one value repeated (every pass skipped).
+static double rank_value(int kind) {
+	switch (kind) {
+	case 0:
+		return SPECIAL[(int64_t)(uniform() * N_SPECIAL)];
+	case 1:
+		return round(uniform() * 6 - 3);
+	case 2:
+		return uniform() < 0.3 ? SPECIAL[(int64_t)(uniform() * N_SPECIAL)] : normal() * 1e3;
+	default:
+		return -0.0;
+	}
+}
+
+static int test_l1_ranks(void) {
+	int checks = 0;
+	const int64_t sizes[] = {0, 1, 2, 3, 17, 256, 1000, 70000};
+	for (int s = 0; s < (int)(sizeof(sizes) / sizeof(sizes[0])); s++) {
+		double *x = malloc(sizeof(double) * (size_t)(sizes[s] + 1));
+		for (int kind = 0; kind < 4; kind++) {
+			for (int64_t i = 0; i < sizes[s]; i++) {
+				x[i] = rank_value(kind);
+			}
+			CHECK(ranks_match(x, sizes[s]), "l1 ranks differ from qsort: n=%lld kind=%d", (long long)sizes[s], kind);
+			checks++;
+		}
+		free(x);
 	}
 	return checks;
 }
@@ -711,6 +783,7 @@ int main(void) {
 	checks += test_budgets();
 	checks += test_interrupts();
 	checks += test_invalid_arguments();
+	checks += test_l1_ranks();
 	checks += test_online_exact();
 	checks += test_online_pruning();
 	checks += test_online_training();

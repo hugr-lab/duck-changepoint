@@ -43,3 +43,7 @@ void *cpt_cost_l1_alloc(void);
 int cpt_cost_l1_init(void *ctx, const double *x, int64_t n, char *err);
 double cpt_cost_l1_eval(void *ctx, int64_t a, int64_t b);
 void cpt_cost_l1_free(void *ctx);
+// The ranks the l1 index is built on, exposed for tests: rank[i] is the position of x[i] in increasing
+// order, ties broken by position (so the ranks are a permutation of 0..n-1), and sorted[r] the value of
+// rank r. n < UINT32_MAX. Returns 0, or 1 with err on out of memory.
+int cpt_cost_l1_ranks(const double *x, int64_t n, double *sorted, uint32_t *rank, char *err);

@@ -353,19 +353,32 @@ answers have the same cost to the last digit.
 
 ## Performance
 
-`make bench` (Apple M-series laptop, DuckDB 2.0.0, l2 PELT, segments of 600 points):
+`make bench` (one series per query, median of 3; Apple M5 Pro, 18 cores, DuckDB 2.0.0 with its defaults
+`threads = 18` and `memory_limit = 38.3 GiB`, `cpt_max_evaluations = 0`). The *before* column is the
+previous commit; [docs/HISTORY.md](docs/HISTORY.md) keeps every change.
 
-| n | time | segments |
-|---|---|---|
-| 1e4 | 0.01 s | 16 |
-| 1e5 | 0.08 s | 152 |
-| 1e6 | 0.84 s | 1516 |
+| case | before (a508a30) | after | result |
+|---|---|---|---|
+| l2 PELT, 1e4, segments of 600 | 0.008 s | 0.008 s | 16 segments |
+| l2 PELT, 1e5, segments of 600 | 0.080 s | 0.080 s | 152 |
+| l2 PELT, 1e6, segments of 600 | 0.797 s | 0.801 s | 1516 |
+| l2 PELT, 1e5, 3 changes | 2.226 s | 2.237 s | 4 |
+| l1 PELT, 1e5, segments of 600 | 0.729 s | 0.709 s | 152 |
+| l1 PELT, 1e6, segments of 600 | 9.144 s | 8.982 s | 1516 |
+| l1 PELT, 1e5, 3 changes | 8.480 s | 8.511 s | 4 |
+| l2 Binseg, 1e6, 3 changes | 0.016 s | 0.016 s | 4 |
+| l1 Binseg, 1e6, 3 changes | 0.676 s | **0.585 s** | 4 |
+| l2 CROPS, 1e5, segments of 600, β from 2 ln n to 20 ln n | 1.168 s | 1.182 s | 6 segmentations |
+
+Peak memory for one series of 1e6 points is about 55 MB with l2 and 285 MB with l1, whose wavelet
+matrix keeps ⌈log₂ n⌉ levels of 12 bytes per point.
 
 PELT runs in linear expected time when the number of change points grows with n. With only a few
 change points in a very long series, little can be pruned inside the long segments and the run time
 approaches O(n²). Binary segmentation stays O(n log n) in that case: on 1e5 points with 3 changes it
-takes 2 ms, against 0.1 s for l2 PELT and about 6 s for l1 PELT, where each evaluation costs
-O(log n). `cpt_dynp` is O(n_bkps · n²) and meant for series up to roughly 1e4 points.
+takes 2 ms, against about 2 s for l2 PELT and 8 s for l1 PELT, where each evaluation costs O(log n)
+(the rows with 3 changes above). `cpt_dynp` is O(n_bkps · n²) and meant for series up to roughly 1e4
+points.
 
 ## Limits and cancellation
 
@@ -420,7 +433,7 @@ These are run by hand:
 ```sh
 make compare_ruptures   # 200 random series against ruptures
 make check_optimality   # PELT against unpruned Optimal Partitioning
-make bench              # timings above
+make bench              # the timings in Performance
 make joern_leaks        # static allocation/release audit with Joern
 ```
 

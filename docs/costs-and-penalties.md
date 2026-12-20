@@ -53,7 +53,10 @@ depend on the segmentation. The input must be non-negative integers; anything el
 
 Any value between the two middle order statistics gives the same cost, so the lower median is used.
 The wavelet matrix in `src/core/cost_l1.c` is built over the ranks of x (ties broken by position, so
-the ranks are a permutation). For [a, b) and k = ⌊(n − 1)/2⌋, one O(log N) descent returns the k-th
+the ranks are a permutation). The ranks come from an LSD radix sort: each double maps to a uint64 key
+in the same order (sign bit set for non-negatives, all bits flipped for negatives, −0 mapped to +0),
+and one stable counting pass per key byte, skipping bytes that are equal in every key, sorts the
+(key, position) pairs from position order, so ties stay in position order. For [a, b) and k = ⌊(n − 1)/2⌋, one O(log N) descent returns the k-th
 smallest value m and the sum `below` of the k smaller values. Then
 
     C = (m·k − below) + ((S − below − m) − m·(n − k − 1))
