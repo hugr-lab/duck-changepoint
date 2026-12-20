@@ -311,14 +311,14 @@ typedef struct {
 	double gain;
 } binseg_segment;
 
-// Split points per batch call: the arrays live on the stack, so the loop allocates nothing.
-#define BINSEG_CHUNK 64
+// Segments per batch call (Binseg, Dynp): the arrays live on the stack, so the loops allocate nothing.
+#define BATCH_CHUNK 64
 
-// Splits s in [lo, hi] (at most BINSEG_CHUNK) through the cost's batch forms: both halves are evaluated
+// Splits s in [lo, hi] (at most BATCH_CHUNK) through the cost's batch forms: both halves are evaluated
 // as by eval() in binseg_scan's loop and summed in the same order, so best and split are the same.
 static void binseg_scan_chunk(const cpt_cost *cost, binseg_segment *seg, int64_t lo, int64_t hi, double *best) {
-	int64_t s[BINSEG_CHUNK];
-	double left[BINSEG_CHUNK], right[BINSEG_CHUNK];
+	int64_t s[BATCH_CHUNK];
+	double left[BATCH_CHUNK], right[BATCH_CHUNK];
 	int64_t count = hi - lo + 1;
 	for (int64_t j = 0; j < count; j++) {
 		s[j] = lo + j;
@@ -339,8 +339,8 @@ static double binseg_scan(const cpt_cost *cost, int64_t m, binseg_segment *seg) 
 	double best = INFINITY;
 	int64_t last = seg->b - m;
 	if (cost->eval_to && cost->eval_from) {
-		for (int64_t lo = seg->a + m; lo <= last; lo += BINSEG_CHUNK) {
-			binseg_scan_chunk(cost, seg, lo, last - lo < BINSEG_CHUNK ? last : lo + BINSEG_CHUNK - 1, &best);
+		for (int64_t lo = seg->a + m; lo <= last; lo += BATCH_CHUNK) {
+			binseg_scan_chunk(cost, seg, lo, last - lo < BATCH_CHUNK ? last : lo + BATCH_CHUNK - 1, &best);
 		}
 		return best;
 	}
@@ -484,15 +484,42 @@ static void dynp_first_row(dynp_ws *w, const cpt_cost *cost, int64_t n, int64_t 
 	}
 }
 
+// Starts s in [lo, hi] (at most BATCH_CHUNK) of the last segment [s, t) through the cost's eval_to: the
+// same sums as in dynp_best_start's loop, and the first smallest wins there too.
+static void dynp_scan_chunk(const dynp_ws *w, const cpt_cost *cost, int64_t lo, int64_t hi, int64_t t, double *best,
+                            int64_t *best_s) {
+	int64_t s[BATCH_CHUNK];
+	double c[BATCH_CHUNK];
+	int64_t count = hi - lo + 1;
+	for (int64_t j = 0; j < count; j++) {
+		s[j] = lo + j;
+	}
+	cost->eval_to(cost->ctx, s, count, t, c);
+	for (int64_t j = 0; j < count; j++) {
+		double v = w->prev_row[s[j]] + c[j];
+		if (v < *best) {
+			*best = v;
+			*best_s = s[j];
+		}
+	}
+}
+
 // Best start s of the last segment [s, t) of a (k + 1)-segment split, written to cur_row/arg.
 static void dynp_best_start(dynp_ws *w, const cpt_cost *cost, int64_t k, int64_t m, int64_t t) {
 	double best = INFINITY;
 	int64_t best_s = 0;
-	for (int64_t s = k * m; s <= t - m; s++) {
-		double v = w->prev_row[s] + cost->eval(cost->ctx, s, t);
-		if (v < best) {
-			best = v;
-			best_s = s;
+	int64_t last = t - m;
+	if (cost->eval_to) {
+		for (int64_t lo = k * m; lo <= last; lo += BATCH_CHUNK) {
+			dynp_scan_chunk(w, cost, lo, last - lo < BATCH_CHUNK ? last : lo + BATCH_CHUNK - 1, t, &best, &best_s);
+		}
+	} else {
+		for (int64_t s = k * m; s <= last; s++) {
+			double v = w->prev_row[s] + cost->eval(cost->ctx, s, t);
+			if (v < best) {
+				best = v;
+				best_s = s;
+			}
 		}
 	}
 	w->cur_row[t] = best;

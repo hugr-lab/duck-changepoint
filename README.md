@@ -357,18 +357,20 @@ answers have the same cost to the last digit.
 `threads = 18` and `memory_limit = 38.3 GiB`, `cpt_max_evaluations = 0`). The *before* column is the
 previous commit; [docs/HISTORY.md](docs/HISTORY.md) keeps every change.
 
-| case | before (1e29787) | after | result |
+| case | before (d941052) | after | result |
 |---|---|---|---|
-| l2 PELT, 1e4, segments of 600 | 0.008 s | 0.008 s | 16 segments |
-| l2 PELT, 1e5, segments of 600 | 0.079 s | 0.080 s | 152 |
-| l2 PELT, 1e6, segments of 600 | 0.805 s | 0.797 s | 1516 |
-| l2 PELT, 1e5, 3 changes | 2.235 s | 2.235 s | 4 |
-| l1 PELT, 1e5, segments of 600 | 0.510 s | 0.537 s | 152 |
-| l1 PELT, 1e6, segments of 600 | 7.120 s | 7.104 s | 1516 |
-| l1 PELT, 1e5, 3 changes | 5.256 s | 5.206 s | 4 |
+| l2 PELT, 1e4, segments of 600 | 0.008 s | 0.007 s | 16 segments |
+| l2 PELT, 1e5, segments of 600 | 0.078 s | 0.078 s | 152 |
+| l2 PELT, 1e6, segments of 600 | 0.786 s | 0.797 s | 1516 |
+| l2 PELT, 1e5, 3 changes | 2.212 s | 2.225 s | 4 |
+| l1 PELT, 1e5, segments of 600 | 0.499 s | 0.501 s | 152 |
+| l1 PELT, 1e6, segments of 600 | 6.871 s | 6.963 s | 1516 |
+| l1 PELT, 1e5, 3 changes | 4.975 s | 4.963 s | 4 |
 | l2 Binseg, 1e6, 3 changes | 0.015 s | 0.015 s | 4 |
-| l1 Binseg, 1e6, 3 changes | 0.547 s | **0.379 s** | 4 |
-| l2 CROPS, 1e5, segments of 600, β from 2 ln n to 20 ln n | 1.148 s | 1.159 s | 6 segmentations |
+| l1 Binseg, 1e6, 3 changes | 0.302 s | 0.299 s | 4 |
+| l2 Dynp, 1e4, 3 change points | 0.210 s | 0.195 s | 4 |
+| l1 Dynp, 1e4, 3 change points | 3.127 s | **2.536 s** | 4 |
+| l2 CROPS, 1e5, segments of 600, β from 2 ln n to 20 ln n | 1.146 s | 1.162 s | 6 segmentations |
 
 Peak memory for one series of 1e6 points is about 55 MB with l2 and 285 MB with l1, whose wavelet
 matrix keeps ⌈log₂ n⌉ levels of 12 bytes per point.
