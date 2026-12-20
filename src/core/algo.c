@@ -140,6 +140,12 @@ double cpt_segmentation_cost(const cpt_cost *cost, const cpt_bkps *bkps) {
 // PELT
 //===--------------------------------------------------------------------===//
 
+// Most penalties run in one shared sweep (pelt_many). CROPS searches depth first: when it needs a result,
+// the only intervals still without one are the two halves it has just pushed (every older interval on
+// the stack was run in an earlier sweep, and the next ones depend on these two results), so two is all
+// a sweep can hold. Each run needs about 40 bytes per point.
+#define CPT_PELT_SHARED 2
+
 // F[t]: optimal penalised cost of x[0..t). R: candidate last changes, with dead_from[j] the step from
 // which R[j] is known to be dominated (INT64_MAX: not yet). vals[j]: F[R[j]] + C(R[j], t) at step t.
 typedef struct {
@@ -159,7 +165,16 @@ static void pelt_ws_free(pelt_ws *w) {
 	free(w->vals);
 }
 
-static int pelt_ws_alloc(pelt_ws *w, int64_t n, double beta, char *err) {
+// Inlined into both callers (cpt_pelt and pelt_many): inlined, the compiler sees five fresh allocations
+// that cannot alias, which keeps cpt_pelt's loops as fast as when it was the only caller. As a plain call
+// from two places, l2 PELT ran 10% slower.
+#if defined(_MSC_VER)
+#define CPT_ALWAYS_INLINE __forceinline
+#else
+#define CPT_ALWAYS_INLINE inline __attribute__((always_inline))
+#endif
+
+static CPT_ALWAYS_INLINE int pelt_ws_alloc(pelt_ws *w, int64_t n, double beta, char *err) {
 	size_t n1 = (size_t)n + 1;
 	w->F = (double *)cpt_malloc_array(n1, sizeof(double));
 	w->prev = (int64_t *)cpt_calloc(n1, sizeof(int64_t));
@@ -299,6 +314,169 @@ int cpt_pelt(const cpt_cost *cost, int64_t n, cpt_penalty pen, int64_t min_size,
 	}
 	pelt_ws_free(&w);
 	return rc;
+}
+
+// PELT on several penalty values in one sweep (CROPS). The cost of a segment does not depend on the
+// penalty, and runs at nearby penalties keep nearly the same candidates, so at every step the union of
+// their candidates is evaluated once and each run takes its values from it. Each run admits, evaluates,
+// charges and prunes as pelt_run does, so its result is the one cpt_pelt returns. Only costs with a batch
+// form (l1) share: an l2 evaluation is cheaper than building the union, and sharing made l2 CROPS 30%
+// slower.
+typedef struct {
+	double *cval;  // cval[s] = C(s, t) for s in the union at step t
+	int64_t *seen; // seen[s] == t: s is in the union of step t (0: never, as t >= 1)
+	int64_t *uni;  // the union of the runs' candidates at step t
+	double *buf;   // eval_to's output, then scattered into cval
+} pelt_shared;
+
+static void pelt_shared_free(pelt_shared *sh) {
+	free(sh->cval);
+	free(sh->seen);
+	free(sh->uni);
+	free(sh->buf);
+}
+
+static int pelt_shared_alloc(pelt_shared *sh, int64_t n, char *err) {
+	size_t n1 = (size_t)n + 1;
+	sh->cval = (double *)cpt_malloc_array(n1, sizeof(double));
+	sh->seen = (int64_t *)cpt_calloc_array(n1, sizeof(int64_t));
+	sh->uni = (int64_t *)cpt_malloc_array(n1, sizeof(int64_t));
+	sh->buf = (double *)cpt_malloc_array(n1, sizeof(double));
+	if (!sh->cval || !sh->seen || !sh->uni || !sh->buf) {
+		pelt_shared_free(sh);
+		return out_of_memory(err, "the shared PELT workspace");
+	}
+	return 0;
+}
+
+// The candidates of every run at step t, each once.
+static int64_t pelt_union(const pelt_ws *runs, int k, pelt_shared *sh, int64_t t) {
+	int64_t u = 0;
+	for (int r = 0; r < k; r++) {
+		for (int64_t j = 0; j < runs[r].n_r; j++) {
+			int64_t s = runs[r].R[j];
+			if (sh->seen[s] != t) {
+				sh->seen[s] = t;
+				sh->uni[u++] = s;
+			}
+		}
+	}
+	return u;
+}
+
+static void pelt_union_eval(const cpt_cost *cost, pelt_shared *sh, int64_t u, int64_t t) {
+	if (cost->eval_to) {
+		cost->eval_to(cost->ctx, sh->uni, u, t, sh->buf);
+		for (int64_t i = 0; i < u; i++) {
+			sh->cval[sh->uni[i]] = sh->buf[i];
+		}
+	} else {
+		for (int64_t i = 0; i < u; i++) {
+			sh->cval[sh->uni[i]] = cost->eval(cost->ctx, sh->uni[i], t);
+		}
+	}
+}
+
+// pelt_evaluate (no MBIC) with C(s, t) taken from the union: the same sums, masks and first smallest.
+static void pelt_evaluate_shared(pelt_ws *w, const double *cval, double beta, int64_t t) {
+	double best = INFINITY;
+	int64_t arg = 0;
+	for (int64_t j = 0; j < w->n_r; j++) {
+		w->vals[j] = t >= w->dead_from[j] ? INFINITY : w->F[w->R[j]] + cval[w->R[j]];
+		if (w->vals[j] + beta < best) {
+			best = w->vals[j] + beta;
+			arg = w->R[j];
+		}
+	}
+	w->F[t] = best;
+	w->prev[t] = arg;
+}
+
+// One step of every run: pelt_run's admit, evaluate, charge and prune, with the evaluations shared.
+static int pelt_many_step(pelt_ws *runs, const double *betas, int k, pelt_shared *sh, const cpt_cost *cost, int64_t t,
+                          int64_t m, cpt_budget *budget, char *err) {
+	for (int r = 0; r < k; r++) {
+		pelt_admit(&runs[r], t - m);
+	}
+	pelt_union_eval(cost, sh, pelt_union(runs, k, sh, t), t);
+	for (int r = 0; r < k; r++) {
+		pelt_evaluate_shared(&runs[r], sh->cval, betas[r], t);
+		int rc = budget_charge(budget, cost, runs[r].n_r, err);
+		if (rc) {
+			return rc;
+		}
+		pelt_prune(&runs[r], t, m, cost->K);
+	}
+	return 0;
+}
+
+static void pelt_many_free(pelt_ws *runs, int k, pelt_shared *sh) {
+	for (int r = 0; r < k; r++) {
+		pelt_ws_free(&runs[r]);
+	}
+	pelt_shared_free(sh);
+}
+
+// The shared arrays and k workspaces. A failing alloc frees what it allocated itself, so on failure only
+// the workspaces allocated before it (and the shared arrays) are freed here.
+static int pelt_many_alloc(pelt_ws *runs, const double *betas, int k, pelt_shared *sh, int64_t n, char *err) {
+	int rc = pelt_shared_alloc(sh, n, err);
+	if (rc) {
+		return rc;
+	}
+	int done = 0;
+	while (rc == 0 && done < k) {
+		rc = pelt_ws_alloc(&runs[done], n, betas[done], err);
+		done += rc == 0;
+	}
+	if (rc) {
+		pelt_many_free(runs, done, sh);
+	}
+	return rc;
+}
+
+// Frees out[0..k) and passes rc on.
+static int bkps_discard(cpt_bkps *out, int k, int rc) {
+	for (int r = 0; r < k; r++) {
+		cpt_bkps_free(&out[r]);
+	}
+	return rc;
+}
+
+// One sweep for k >= 2 penalties (k <= CPT_PELT_SHARED) on a series PELT can split.
+static int pelt_many_sweep(const cpt_cost *cost, int64_t n, const double *betas, int k, int64_t m,
+                           cpt_budget *budget, cpt_bkps *out, char *err) {
+	pelt_ws runs[CPT_PELT_SHARED];
+	pelt_shared sh;
+	int rc = pelt_many_alloc(runs, betas, k, &sh, n, err);
+	if (rc) {
+		return rc;
+	}
+	for (int64_t t = m; rc == 0 && t <= n; t++) {
+		rc = pelt_many_step(runs, betas, k, &sh, cost, t, m, budget, err);
+	}
+	for (int r = 0; rc == 0 && r < k; r++) {
+		rc = bkps_backtrack(runs[r].prev, n, &out[r], err);
+	}
+	pelt_many_free(runs, k, &sh);
+	return rc;
+}
+
+// out[r] = cpt_pelt with the value penalty betas[r], for 1 <= k <= CPT_PELT_SHARED. On failure every out[r]
+// is empty.
+static int pelt_many(const cpt_cost *cost, int64_t n, const double *betas, int k, int64_t min_size,
+                     cpt_budget *budget, cpt_bkps *out, char *err) {
+	memset(out, 0, sizeof(cpt_bkps) * (size_t)k);
+	int64_t m = cpt_effective_min_size(cost, min_size);
+	int rc = 0;
+	if (k == 1 || n / 2 < m || !cost->eval_to) {
+		for (int r = 0; rc == 0 && r < k; r++) {
+			rc = cpt_pelt(cost, n, (cpt_penalty) {betas[r], 0}, min_size, budget, &out[r], err);
+		}
+	} else {
+		rc = pelt_many_sweep(cost, n, betas, k, m, budget, out, err);
+	}
+	return rc ? bkps_discard(out, k, rc) : 0;
 }
 
 //===--------------------------------------------------------------------===//
@@ -615,6 +793,8 @@ typedef struct {
 typedef struct {
 	double b0, b1;
 	int64_t i0, i1;
+	int ready;       // result holds the PELT run for this interval, computed ahead (crops_prefetch)
+	cpt_bkps result; // owned until crops_step hands it to the set
 } crops_interval;
 
 typedef struct {
@@ -659,56 +839,108 @@ static int crops_add(crops_set *set, const cpt_cost *cost, cpt_bkps b, double be
 	return 0;
 }
 
-// Run PELT at beta and return the index of its segmentation in the set.
-static int crops_run(const cpt_cost *cost, int64_t n, double beta, int64_t min_size, cpt_budget *budget,
-                     crops_set *set, int64_t *idx, char *err) {
-	cpt_bkps b;
-	int rc = cpt_pelt(cost, n, (cpt_penalty) {beta, 0}, min_size, budget, &b, err);
-	return rc ? rc : crops_add(set, cost, b, beta, idx, err);
-}
-
 static int64_t n_changes(const crops_set *set, int64_t i) {
 	return set->items[i].bkps.count - 1;
 }
 
-// One interval: run PELT where the lines of its two segmentations meet; if that finds a segmentation
-// strictly between them, both halves are pushed for further search.
-static int crops_step(const cpt_cost *cost, int64_t n, int64_t min_size, cpt_budget *budget, crops_set *set,
-                      crops_stack *st, crops_interval iv, char *err) {
-	int64_t m0 = n_changes(set, iv.i0), m1 = n_changes(set, iv.i1);
+// Whether interval iv needs a PELT run, and at which penalty: where the lines of its two segmentations
+// meet, if a segmentation can lie strictly between them. Depends only on the interval and the costs of
+// its two entries, which never change, so it can be computed before the interval is popped.
+static int crops_beta(const crops_set *set, const crops_interval *iv, double *b_int) {
+	int64_t m0 = n_changes(set, iv->i0), m1 = n_changes(set, iv->i1);
 	if (m0 <= m1 + 1) {
 		return 0; // no segmentation with a change point count strictly between them
 	}
-	double b_int = (set->items[iv.i1].cost - set->items[iv.i0].cost) / (double)(m0 - m1);
-	if (!(b_int > iv.b0 && b_int < iv.b1)) {
-		return 0; // rounding put the intersection outside the interval
+	*b_int = (set->items[iv->i1].cost - set->items[iv->i0].cost) / (double)(m0 - m1);
+	return *b_int > iv->b0 && *b_int < iv->b1; // else rounding put the intersection outside the interval
+}
+
+static crops_interval crops_pending(double b0, double b1, int64_t i0, int64_t i1) {
+	crops_interval iv = {b0, b1, i0, i1, 0, {NULL, 0}};
+	return iv;
+}
+
+// The PELT runs of the intervals the search pops next (from the top of the stack, up to CPT_PELT_SHARED
+// that need one), through pelt_many. Every interval on the stack is popped eventually, so no run is
+// wasted, and the search then uses these results in its own order.
+static int crops_prefetch(const cpt_cost *cost, int64_t n, int64_t min_size, cpt_budget *budget,
+                          const crops_set *set, crops_stack *st, char *err) {
+	double betas[CPT_PELT_SHARED];
+	int64_t which[CPT_PELT_SHARED];
+	int k = 0;
+	for (int64_t i = st->count - 1; i >= 0 && k < CPT_PELT_SHARED; i--) {
+		if (!st->items[i].ready && crops_beta(set, &st->items[i], &betas[k])) {
+			which[k++] = i;
+		}
 	}
+	cpt_bkps out[CPT_PELT_SHARED];
+	int rc = pelt_many(cost, n, betas, k, min_size, budget, out, err);
+	for (int r = 0; rc == 0 && r < k; r++) {
+		st->items[which[r]].result = out[r];
+		st->items[which[r]].ready = 1;
+	}
+	return rc;
+}
+
+// One interval, its PELT result computed ahead: if that segmentation lies strictly between the
+// interval's two, both halves are pushed for further search.
+static int crops_step(const cpt_cost *cost, crops_set *set, crops_stack *st, crops_interval iv, char *err) {
+	double b_int;
+	if (!crops_beta(set, &iv, &b_int)) {
+		return 0;
+	}
+	int64_t m0 = n_changes(set, iv.i0), m1 = n_changes(set, iv.i1);
 	int64_t i_int;
-	int rc = crops_run(cost, n, b_int, min_size, budget, set, &i_int, err);
+	int rc = crops_add(set, cost, iv.result, b_int, &i_int, err);
 	if (rc || n_changes(set, i_int) == m0 || n_changes(set, i_int) == m1) {
 		return rc; // on error, or the two lines meet on the envelope: nothing in between
 	}
-	rc = stack_push(st, (crops_interval) {iv.b0, b_int, iv.i0, i_int}, err);
-	return rc ? rc : stack_push(st, (crops_interval) {b_int, iv.b1, i_int, iv.i1}, err);
+	rc = stack_push(st, crops_pending(iv.b0, b_int, iv.i0, i_int), err);
+	return rc ? rc : stack_push(st, crops_pending(b_int, iv.b1, i_int, iv.i1), err);
+}
+
+// The segmentations at pen_min and pen_max (one sweep), added in that order; idx gets their indices.
+static int crops_ends(const cpt_cost *cost, int64_t n, double pen_min, double pen_max, int64_t min_size,
+                      cpt_budget *budget, crops_set *set, int64_t *idx, char *err) {
+	double betas[2] = {pen_min, pen_max};
+	int k = pen_max > pen_min ? 2 : 1;
+	cpt_bkps b[2];
+	int rc = pelt_many(cost, n, betas, k, min_size, budget, b, err);
+	for (int r = 0; r < k; r++) {
+		rc = rc ? bkps_discard(&b[r], 1, rc) : crops_add(set, cost, b[r], betas[r], &idx[r], err);
+	}
+	return rc;
+}
+
+// Frees the stack and the results computed ahead that were not used (after an error).
+static void crops_stack_free(crops_stack *st) {
+	for (int64_t i = 0; i < st->count; i++) {
+		cpt_bkps_free(&st->items[i].result);
+	}
+	free(st->items);
 }
 
 static int crops_search(const cpt_cost *cost, int64_t n, double pen_min, double pen_max, int64_t min_size,
                         cpt_budget *budget, crops_set *set, char *err) {
-	int64_t i_min, i_max;
-	int rc = crops_run(cost, n, pen_min, min_size, budget, set, &i_min, err);
+	int64_t idx[2];
+	int rc = crops_ends(cost, n, pen_min, pen_max, min_size, budget, set, idx, err);
 	if (rc || !(pen_max > pen_min)) {
 		return rc;
 	}
-	rc = crops_run(cost, n, pen_max, min_size, budget, set, &i_max, err);
 	crops_stack st = {NULL, 0, 0};
-	if (rc == 0) {
-		rc = stack_push(&st, (crops_interval) {pen_min, pen_max, i_min, i_max}, err);
-	}
+	rc = stack_push(&st, crops_pending(pen_min, pen_max, idx[0], idx[1]), err);
 	while (rc == 0 && st.count > 0) {
-		crops_interval iv = st.items[--st.count];
-		rc = crops_step(cost, n, min_size, budget, set, &st, iv, err);
+		double b_int;
+		crops_interval *top = &st.items[st.count - 1];
+		if (!top->ready && crops_beta(set, top, &b_int)) {
+			rc = crops_prefetch(cost, n, min_size, budget, set, &st, err);
+		}
+		if (rc == 0) {
+			crops_interval iv = st.items[--st.count];
+			rc = crops_step(cost, set, &st, iv, err);
+		}
 	}
-	free(st.items);
+	crops_stack_free(&st);
 	return rc;
 }
 

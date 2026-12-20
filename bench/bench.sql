@@ -60,3 +60,5 @@ SELECT len(cpt_dynp(xs, 3, 'l2')) AS n_segments FROM bench_1e4;
 SELECT len(cpt_dynp(xs, 3, 'l1')) AS n_segments FROM bench_1e4;
 -- bench: l2 CROPS, 1e5, segments of 600, penalties 2 ln n to 20 ln n
 SELECT len(cpt_crops(xs, 'l2', 2 * ln(100000), 20 * ln(100000))) AS n_segmentations FROM bench_1e5;
+-- bench: l1 CROPS, 1e4, segments of 600, penalties 2 ln n to 20 ln n
+SELECT len(cpt_crops(xs, 'l1', 2 * ln(10000), 20 * ln(10000))) AS n_segmentations FROM bench_1e4;
