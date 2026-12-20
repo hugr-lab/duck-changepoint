@@ -18,6 +18,8 @@
 - `l1` PELT evaluates the candidates of a step four at a time, interleaving their wavelet-matrix
   descents: 21–41% faster (CROPS with `l1` with it). The cost interface gains an optional batch
   `eval_to`; results are unchanged.
+- `l1` Binseg evaluates split points four at a time the same way (`eval_from`, the common-start batch
+  form): 31–48% faster on 1e6 points. `l1` Dynp likewise for the starts of the last segment: 19% faster.
 - `make test_core` with clang adds `-fsanitize=unsigned-integer-overflow`.
 - `make bench` covers PELT (l2, l1), Binseg and CROPS and reports medians of 3; performance changes are
   recorded in docs/HISTORY.md.

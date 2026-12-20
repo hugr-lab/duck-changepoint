@@ -9,6 +9,69 @@ of 3 (one series per query) before and after, on the same machine, and the setup
 
 Timings on a shared laptop vary by a few percent between runs; differences below about 5% are noise.
 
+## 2026-12-20: l1 Dynp evaluates four segment starts at a time
+
+Before: d941052 (#17). After: the commit that adds this entry.
+
+Dynp's inner loop scores every start s of the last segment [s, t) as prev_row[s] + C(s, t), a common
+end, so it now goes through `eval_to` in chunks of 64 (stack arrays) when the cost has it, with the same
+sums and the first smallest winning (test_core runs Dynp with and without the batch forms). The first
+row, n evaluations against O(n_bkps n²) for the rest, stays scalar. The bench gains two Dynp rows.
+Core-only runs, old and new alternating, median of 5: l1 Dynp 1e4 3.15 → 2.54 s, 3e4 33.7 → 27.1 s
+(both −19%); l2 Dynp 0.209 → 0.194 s (−7%, consistent over runs although its loop is unchanged;
+presumably code layout, not investigated). Memory is unchanged.
+
+| case | before | after |
+|---|---|---|
+| l2 PELT, 1e4, segments of 600 | 0.008 s | 0.007 s |
+| l2 PELT, 1e5, segments of 600 | 0.078 s | 0.078 s |
+| l2 PELT, 1e6, segments of 600 | 0.786 s | 0.797 s |
+| l2 PELT, 1e5, 3 changes | 2.212 s | 2.225 s |
+| l1 PELT, 1e5, segments of 600 | 0.499 s | 0.501 s |
+| l1 PELT, 1e6, segments of 600 | 6.871 s | 6.963 s |
+| l1 PELT, 1e5, 3 changes | 4.975 s | 4.963 s |
+| l2 Binseg, 1e6, 3 changes | 0.015 s | 0.015 s |
+| l1 Binseg, 1e6, 3 changes | 0.302 s | 0.299 s |
+| l2 Dynp, 1e4, 3 change points | 0.210 s | 0.195 s |
+| l1 Dynp, 1e4, 3 change points | 3.127 s | 2.536 s |
+| l2 CROPS, 1e5, segments of 600, β from 2 ln n to 20 ln n | 1.146 s | 1.162 s |
+
+Measured on a quiet machine (load average 1.3). An earlier round during another process's parallel
+build (load 19) gave contradictory numbers, including changes in rows whose code did not change, and
+was discarded.
+
+## 2026-12-20: l1 Binseg evaluates four split points at a time
+
+Before: 1e29787 (#16). After: the commit that adds this entry.
+
+Binseg scores every split s of a segment [a, b) as C(a, s) + C(s, b). The cost gains `eval_from(a,
+b[], count)`, the common-start twin of `eval_to`, and Binseg evaluates the split points in chunks of
+64 (arrays on the stack) through both, adding the halves in the same order and keeping the first
+smallest, so the split is the one the scalar loop finds (test_core runs Binseg with and without the
+batch forms). l1 implements `eval_from` with the same four interleaved descents as `eval_to`; costs
+without batch forms keep the scalar loop. Binseg's l1 evaluations at 1e6 miss the cache (79 ns each),
+so overlapping four of them gains more than in PELT: the split search alone 0.489 → 0.279 s.
+
+A first version shared one four-lane function with a per-lane end for both directions; it spilled
+registers and made l1 PELT 4–6% slower in two of three rounds, so `eval_to` and `eval_from` each have
+their own (no spills).
+
+| case | before | after |
+|---|---|---|
+| l2 PELT, 1e4, segments of 600 | 0.008 s | 0.008 s |
+| l2 PELT, 1e5, segments of 600 | 0.079 s | 0.080 s |
+| l2 PELT, 1e6, segments of 600 | 0.805 s | 0.797 s |
+| l2 PELT, 1e5, 3 changes | 2.235 s | 2.235 s |
+| l1 PELT, 1e5, segments of 600 | 0.510 s | 0.537 s |
+| l1 PELT, 1e6, segments of 600 | 7.120 s | 7.104 s |
+| l1 PELT, 1e5, 3 changes | 5.256 s | 5.206 s |
+| l2 Binseg, 1e6, 3 changes | 0.015 s | 0.015 s |
+| l1 Binseg, 1e6, 3 changes | 0.547 s | 0.379 s |
+| l2 CROPS, 1e5, segments of 600, β from 2 ln n to 20 ln n | 1.148 s | 1.159 s |
+
+A second round gave l1 Binseg 0.598 → 0.313 s and l1 PELT 1e5 0.508 → 0.510 s; the 5% in the l1 PELT
+1e5 row above is noise (the core-only runs, alternating, give 0.509 → 0.506 s). Memory is unchanged.
+
 ## 2026-12-20: l1 PELT evaluates four candidates at a time
 
 Before: a308f78 (#15, on #14). After: the commit that adds this entry.

@@ -11,7 +11,8 @@
 //     -DCPT_FAULT_INJECTION, see src/include/cpt_alloc.h; leaks are caught by ASan/LSan and `leaks`)
 //   - work limits hit at every stage stop cleanly; invalid arguments are rejected
 //   - array allocations whose size overflows size_t fail as out of memory instead of wrapping
-//   - a cost's batch evaluation (eval_to) equals eval() bit for bit, for every count and remainder
+//   - a cost's batch evaluations (eval_to, eval_from) equal eval() bit for bit, for every count and
+//     remainder, and Binseg and Dynp through them give the segmentations they give with eval() alone
 //   - the l1 ranks (radix sort) equal a qsort by (value, position), with ties, signed zeros and extremes
 //   - the online detector: its statistic, alarms and change estimates equal a naive recomputation over
 //     every candidate after every point; few candidates survive; the trained baseline is right; feeding in
@@ -438,6 +439,67 @@ static int eval_to_matches(const cpt_cost *cost, int64_t n) {
 	return ok;
 }
 
+static int eval_from_matches(const cpt_cost *cost, int64_t n) {
+	int64_t b[23];
+	double got[23];
+	int ok = 1;
+	for (int64_t count = 0; count <= 23; count++) {
+		int64_t a = (int64_t)(uniform() * n);
+		for (int64_t j = 0; j < count; j++) {
+			b[j] = a + 1 + (int64_t)(uniform() * (n - a)); // unsorted, repeated ends allowed
+		}
+		cost->eval_from(cost->ctx, a, b, count, got);
+		for (int64_t j = 0; j < count; j++) {
+			double want = cost->eval(cost->ctx, a, b[j]);
+			ok = ok && memcmp(&got[j], &want, sizeof(double)) == 0;
+		}
+	}
+	return ok;
+}
+
+// Binseg with the batch forms against the same cost with them removed: the same splits, including
+// segments longer than one batch chunk (64 split points) and ties between equal values.
+static int binseg_batch_matches(const cpt_cost *cost, int64_t n) {
+	cpt_cost each = *cost;
+	each.eval_to = NULL;
+	each.eval_from = NULL;
+	char err[CPT_ERR_LEN];
+	int ok = 1;
+	for (int64_t min_size = 1; min_size <= 4; min_size++) {
+		for (int64_t n_bkps = -1; n_bkps <= 3; n_bkps += 2) {
+			cpt_bkps x, y;
+			ok = ok && cpt_binseg(cost, n, n_bkps, 4.0, min_size, NULL, &x, err) == 0 &&
+			     cpt_binseg(&each, n, n_bkps, 4.0, min_size, NULL, &y, err) == 0 && x.count == y.count &&
+			     (x.count == 0 || memcmp(x.pos, y.pos, sizeof(int64_t) * (size_t)x.count) == 0);
+			cpt_bkps_free(&x);
+			cpt_bkps_free(&y);
+		}
+	}
+	return ok;
+}
+
+// Dynp likewise, on the first n' = min(n, 300) points (Dynp is O(n_bkps n^2)), which still spans
+// several batch chunks.
+static int dynp_batch_matches(const cpt_cost *cost, int64_t n) {
+	cpt_cost each = *cost;
+	each.eval_to = NULL;
+	each.eval_from = NULL;
+	int64_t np = n < 300 ? n : 300;
+	char err[CPT_ERR_LEN];
+	int ok = 1;
+	for (int64_t min_size = 1; min_size <= 3; min_size++) {
+		for (int64_t n_bkps = 0; n_bkps <= 3 && (n_bkps + 1) * min_size <= np; n_bkps++) {
+			cpt_bkps x, y;
+			ok = ok && cpt_dynp(cost, np, n_bkps, min_size, NULL, &x, err) == 0 &&
+			     cpt_dynp(&each, np, n_bkps, min_size, NULL, &y, err) == 0 && x.count == y.count &&
+			     memcmp(x.pos, y.pos, sizeof(int64_t) * (size_t)x.count) == 0;
+			cpt_bkps_free(&x);
+			cpt_bkps_free(&y);
+		}
+	}
+	return ok;
+}
+
 static int test_eval_to(void) {
 	int checks = 0;
 	for (int iter = 0; iter < 80; iter++) {
@@ -450,7 +512,13 @@ static int test_eval_to(void) {
 		if (cpt_cost_create(kind, x, n, &cost, err) == 0) {
 			CHECK(!cost.eval_to || eval_to_matches(&cost, n), "cost %d n=%lld: eval_to differs from eval", kind,
 			      (long long)n);
-			CHECK(kind != CPT_COST_L1 || cost.eval_to, "l1 has no eval_to");
+			CHECK(!cost.eval_from || eval_from_matches(&cost, n), "cost %d n=%lld: eval_from differs from eval", kind,
+			      (long long)n);
+			CHECK(!cost.eval_from || binseg_batch_matches(&cost, n),
+			      "cost %d n=%lld: Binseg differs with the batch forms", kind, (long long)n);
+			CHECK(!cost.eval_to || dynp_batch_matches(&cost, n), "cost %d n=%lld: Dynp differs with the batch forms",
+			      kind, (long long)n);
+			CHECK(kind != CPT_COST_L1 || (cost.eval_to && cost.eval_from), "l1 has no batch forms");
 			cpt_cost_destroy(&cost);
 			checks++;
 		}
