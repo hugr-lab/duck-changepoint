@@ -9,6 +9,37 @@ of 3 (one series per query) before and after, on the same machine, and the setup
 
 Timings on a shared laptop vary by a few percent between runs; differences below about 5% are noise.
 
+## 2026-12-20: l1 Dynp evaluates four segment starts at a time
+
+Before: d941052 (#17). After: the commit that adds this entry.
+
+Dynp's inner loop scores every start s of the last segment [s, t) as prev_row[s] + C(s, t), a common
+end, so it now goes through `eval_to` in chunks of 64 (stack arrays) when the cost has it, with the same
+sums and the first smallest winning (test_core runs Dynp with and without the batch forms). The first
+row, n evaluations against O(n_bkps n²) for the rest, stays scalar. The bench gains two Dynp rows.
+Core-only runs, old and new alternating, median of 5: l1 Dynp 1e4 3.15 → 2.54 s, 3e4 33.7 → 27.1 s
+(both −19%); l2 Dynp 0.209 → 0.194 s (−7%, consistent over runs although its loop is unchanged;
+presumably code layout, not investigated). Memory is unchanged.
+
+| case | before | after |
+|---|---|---|
+| l2 PELT, 1e4, segments of 600 | 0.008 s | 0.007 s |
+| l2 PELT, 1e5, segments of 600 | 0.078 s | 0.078 s |
+| l2 PELT, 1e6, segments of 600 | 0.786 s | 0.797 s |
+| l2 PELT, 1e5, 3 changes | 2.212 s | 2.225 s |
+| l1 PELT, 1e5, segments of 600 | 0.499 s | 0.501 s |
+| l1 PELT, 1e6, segments of 600 | 6.871 s | 6.963 s |
+| l1 PELT, 1e5, 3 changes | 4.975 s | 4.963 s |
+| l2 Binseg, 1e6, 3 changes | 0.015 s | 0.015 s |
+| l1 Binseg, 1e6, 3 changes | 0.302 s | 0.299 s |
+| l2 Dynp, 1e4, 3 change points | 0.210 s | 0.195 s |
+| l1 Dynp, 1e4, 3 change points | 3.127 s | 2.536 s |
+| l2 CROPS, 1e5, segments of 600, β from 2 ln n to 20 ln n | 1.146 s | 1.162 s |
+
+Measured on a quiet machine (load average 1.3). An earlier round during another process's parallel
+build (load 19) gave contradictory numbers, including changes in rows whose code did not change, and
+was discarded.
+
 ## 2026-12-20: l1 Binseg evaluates four split points at a time
 
 Before: 1e29787 (#16). After: the commit that adds this entry.

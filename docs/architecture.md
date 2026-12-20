@@ -52,7 +52,8 @@ To add a cost:
    `cpt_max_evaluations`. State in a comment why K = 0 (or another K) is valid.
 3. Optionally the batch forms `eval_to`, `out[j] = eval(a[j], b)`, and `eval_from`, `out[j] = eval(a,
    b[j])`, bit for bit, if evaluating several segments with a common end or start together is faster.
-   PELT uses `eval_to` for the candidates of a step, Binseg both for the split points; l1 has them.
+   PELT uses `eval_to` for the candidates of a step, Dynp for the starts of the last segment, and
+   Binseg both for the split points; l1 has them.
 4. Add a naive evaluation to `test/c/test_core.c` and to `test/python/check_optimality.py`.
 
 ## DuckDB API usage

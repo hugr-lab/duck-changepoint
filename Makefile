@@ -96,4 +96,4 @@ help:
 	@echo "make leak_check       - every SQL function and the core under macOS leaks"
 	@echo "make joern_leaks      - static allocation/release audit of src/ with Joern"
 	@echo "make crap             - CRAP score per C/C++ function (lizard + llvm-cov); fails at CRAP >= 10"
-	@echo "make bench            - PELT, Binseg and CROPS runtimes on long series (median of 3)"
+	@echo "make bench            - PELT, Binseg, Dynp and CROPS runtimes (median of 3)"

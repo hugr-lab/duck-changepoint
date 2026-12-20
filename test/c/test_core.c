@@ -12,7 +12,7 @@
 //   - work limits hit at every stage stop cleanly; invalid arguments are rejected
 //   - array allocations whose size overflows size_t fail as out of memory instead of wrapping
 //   - a cost's batch evaluations (eval_to, eval_from) equal eval() bit for bit, for every count and
-//     remainder, and Binseg through them gives the splits it gives with eval() alone
+//     remainder, and Binseg and Dynp through them give the segmentations they give with eval() alone
 //   - the l1 ranks (radix sort) equal a qsort by (value, position), with ties, signed zeros and extremes
 //   - the online detector: its statistic, alarms and change estimates equal a naive recomputation over
 //     every candidate after every point; few candidates survive; the trained baseline is right; feeding in
@@ -478,6 +478,28 @@ static int binseg_batch_matches(const cpt_cost *cost, int64_t n) {
 	return ok;
 }
 
+// Dynp likewise, on the first n' = min(n, 300) points (Dynp is O(n_bkps n^2)), which still spans
+// several batch chunks.
+static int dynp_batch_matches(const cpt_cost *cost, int64_t n) {
+	cpt_cost each = *cost;
+	each.eval_to = NULL;
+	each.eval_from = NULL;
+	int64_t np = n < 300 ? n : 300;
+	char err[CPT_ERR_LEN];
+	int ok = 1;
+	for (int64_t min_size = 1; min_size <= 3; min_size++) {
+		for (int64_t n_bkps = 0; n_bkps <= 3 && (n_bkps + 1) * min_size <= np; n_bkps++) {
+			cpt_bkps x, y;
+			ok = ok && cpt_dynp(cost, np, n_bkps, min_size, NULL, &x, err) == 0 &&
+			     cpt_dynp(&each, np, n_bkps, min_size, NULL, &y, err) == 0 && x.count == y.count &&
+			     memcmp(x.pos, y.pos, sizeof(int64_t) * (size_t)x.count) == 0;
+			cpt_bkps_free(&x);
+			cpt_bkps_free(&y);
+		}
+	}
+	return ok;
+}
+
 static int test_eval_to(void) {
 	int checks = 0;
 	for (int iter = 0; iter < 80; iter++) {
@@ -494,6 +516,8 @@ static int test_eval_to(void) {
 			      (long long)n);
 			CHECK(!cost.eval_from || binseg_batch_matches(&cost, n),
 			      "cost %d n=%lld: Binseg differs with the batch forms", kind, (long long)n);
+			CHECK(!cost.eval_to || dynp_batch_matches(&cost, n), "cost %d n=%lld: Dynp differs with the batch forms",
+			      kind, (long long)n);
 			CHECK(kind != CPT_COST_L1 || (cost.eval_to && cost.eval_from), "l1 has no batch forms");
 			cpt_cost_destroy(&cost);
 			checks++;
