@@ -8,6 +8,10 @@
 // With len = b - a, k = (len - 1) / 2, median m = k-th smallest, below = sum of the k smallest:
 //   C(a, b) = (m * k - below) + ((total - below - m) - m * (len - k - 1))
 //
+// Segments with a common end (PELT's candidates at step t, Binseg's right halves) or a common start
+// (Binseg's left halves) are evaluated four at a time with their descents interleaved
+// (cpt_cost_l1_eval_to, cpt_cost_l1_eval_from); each value is the one cpt_cost_l1_eval returns.
+//
 // The ranks come from an LSD radix sort of order-preserving 64-bit keys (one counting pass per byte,
 // skipping bytes that are equal in every key), stable so that ties keep their positions.
 //
@@ -275,34 +279,113 @@ int cpt_cost_l1_init(void *ctx, const double *x, int64_t n, char *err) {
 	return build_levels(c, x, err);
 }
 
-double cpt_cost_l1_eval(void *ctx, int64_t a, int64_t b) {
-	const l1_ctx *c = (const l1_ctx *)ctx;
+// One descent of the index for [a, b): the k-th smallest value's rank and the sum of the values below it.
+typedef struct {
+	uint32_t lo, hi, rank;
+	int64_t kk;
+	double below;
+} l1_descent;
+
+static inline l1_descent descent_start(int64_t a, int64_t b) {
+	l1_descent d = {(uint32_t)a, (uint32_t)b, 0, (b - a - 1) / 2, 0};
+	return d;
+}
+
+// Level l of a descent. r0 = rank0[l], ps = psum[l + 1], z = zeros[l].
+static inline void descent_step(const uint32_t *r0, const double *ps, uint32_t z, l1_descent *d) {
+	uint32_t za = r0[d->lo];
+	uint32_t zb = r0[d->hi];
+	uint32_t zeros = zb - za;
+	d->rank <<= 1;
+	if ((uint32_t)d->kk < zeros) {
+		d->lo = za;
+		d->hi = zb;
+	} else {
+		// Every element of [lo, hi) with a 0 at this bit is smaller than the target.
+		d->below += ps[zb] - ps[za];
+		d->kk -= zeros;
+		d->lo = z + (d->lo - za);
+		d->hi = z + (d->hi - zb);
+		d->rank |= 1u;
+	}
+}
+
+static inline double descent_cost(const l1_ctx *c, const l1_descent *d, int64_t a, int64_t b) {
 	int64_t len = b - a;
 	int64_t k = (len - 1) / 2;
-	int64_t kk = k;
-	uint32_t lo = (uint32_t)a, hi = (uint32_t)b;
-	uint32_t rank = 0;
-	double below = 0;
-	for (int l = 0; l < c->levels; l++) {
-		uint32_t za = c->rank0[l][lo];
-		uint32_t zb = c->rank0[l][hi];
-		uint32_t zeros = zb - za;
-		rank <<= 1;
-		if ((uint32_t)kk < zeros) {
-			lo = za;
-			hi = zb;
-		} else {
-			// Every element of [lo, hi) with a 0 at this bit is smaller than the target.
-			below += c->psum[l + 1][zb] - c->psum[l + 1][za];
-			kk -= zeros;
-			lo = c->zeros[l] + (lo - za);
-			hi = c->zeros[l] + (hi - zb);
-			rank |= 1u;
-		}
-	}
-	double m = c->sorted[rank];
+	double m = c->sorted[d->rank];
 	double total = c->total[b] - c->total[a];
-	double above = total - below - m;
-	double cost = (m * (double)k - below) + (above - m * (double)(len - k - 1));
+	double above = total - d->below - m;
+	double cost = (m * (double)k - d->below) + (above - m * (double)(len - k - 1));
 	return cost > 0 ? cost : 0;
+}
+
+double cpt_cost_l1_eval(void *ctx, int64_t a, int64_t b) {
+	const l1_ctx *c = (const l1_ctx *)ctx;
+	l1_descent d = descent_start(a, b);
+	for (int l = 0; l < c->levels; l++) {
+		descent_step(c->rank0[l], c->psum[l + 1], c->zeros[l], &d);
+	}
+	return descent_cost(c, &d, a, b);
+}
+
+// Four descents level by level, [a[i], b) each exactly as in cpt_cost_l1_eval. One descent is a chain of
+// dependent loads; four independent chains keep the core busy while each waits. Four named locals stay in
+// registers: more lanes spill and are slower, and an array of lanes goes through memory. A per-lane end
+// also spills (PELT 4-6% slower), hence eval_4_to and eval_4_from with the loop written out in each.
+static void eval_4_to(const l1_ctx *c, const int64_t *a, int64_t b, double *out) {
+	l1_descent d0 = descent_start(a[0], b), d1 = descent_start(a[1], b);
+	l1_descent d2 = descent_start(a[2], b), d3 = descent_start(a[3], b);
+	for (int l = 0; l < c->levels; l++) {
+		const uint32_t *r0 = c->rank0[l];
+		const double *ps = c->psum[l + 1];
+		uint32_t z = c->zeros[l];
+		descent_step(r0, ps, z, &d0);
+		descent_step(r0, ps, z, &d1);
+		descent_step(r0, ps, z, &d2);
+		descent_step(r0, ps, z, &d3);
+	}
+	out[0] = descent_cost(c, &d0, a[0], b);
+	out[1] = descent_cost(c, &d1, a[1], b);
+	out[2] = descent_cost(c, &d2, a[2], b);
+	out[3] = descent_cost(c, &d3, a[3], b);
+}
+
+// The same for [a, b[i]).
+static void eval_4_from(const l1_ctx *c, int64_t a, const int64_t *b, double *out) {
+	l1_descent d0 = descent_start(a, b[0]), d1 = descent_start(a, b[1]);
+	l1_descent d2 = descent_start(a, b[2]), d3 = descent_start(a, b[3]);
+	for (int l = 0; l < c->levels; l++) {
+		const uint32_t *r0 = c->rank0[l];
+		const double *ps = c->psum[l + 1];
+		uint32_t z = c->zeros[l];
+		descent_step(r0, ps, z, &d0);
+		descent_step(r0, ps, z, &d1);
+		descent_step(r0, ps, z, &d2);
+		descent_step(r0, ps, z, &d3);
+	}
+	out[0] = descent_cost(c, &d0, a, b[0]);
+	out[1] = descent_cost(c, &d1, a, b[1]);
+	out[2] = descent_cost(c, &d2, a, b[2]);
+	out[3] = descent_cost(c, &d3, a, b[3]);
+}
+
+void cpt_cost_l1_eval_to(void *ctx, const int64_t *a, int64_t count, int64_t b, double *out) {
+	int64_t j = 0;
+	for (; j + 4 <= count; j += 4) {
+		eval_4_to((const l1_ctx *)ctx, a + j, b, out + j);
+	}
+	for (; j < count; j++) {
+		out[j] = cpt_cost_l1_eval(ctx, a[j], b);
+	}
+}
+
+void cpt_cost_l1_eval_from(void *ctx, int64_t a, const int64_t *b, int64_t count, double *out) {
+	int64_t j = 0;
+	for (; j + 4 <= count; j += 4) {
+		eval_4_from((const l1_ctx *)ctx, a, b + j, out + j);
+	}
+	for (; j < count; j++) {
+		out[j] = cpt_cost_l1_eval(ctx, a, b[j]);
+	}
 }

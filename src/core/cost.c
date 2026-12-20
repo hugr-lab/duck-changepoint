@@ -139,6 +139,8 @@ typedef struct {
 	void *(*alloc)(void);
 	int (*init)(void *ctx, const double *x, int64_t n, char *err);
 	double (*eval)(void *ctx, int64_t a, int64_t b);
+	void (*eval_to)(void *ctx, const int64_t *a, int64_t count, int64_t b, double *out); // NULL: none
+	void (*eval_from)(void *ctx, int64_t a, const int64_t *b, int64_t count, double *out);
 	void (*free)(void *ctx);
 	int n_params;
 	int64_t min_len;
@@ -149,11 +151,12 @@ typedef struct {
 // splitting a segment cannot raise the cost, C(a,s) + C(s,b) <= C(a,b) (Killick, Fearnhead & Eckley
 // 2012, Theorem 3.1). For l1 each half picks its own median.
 static const cost_spec COST_SPECS[] = {
-    [CPT_COST_L2] = {"l2", prefix_alloc, l2_init, l2_eval, prefix_free, 1, 1, 1},
+    [CPT_COST_L2] = {"l2", prefix_alloc, l2_init, l2_eval, NULL, NULL, prefix_free, 1, 1, 1},
     // sigma_hat^2 of one point is 0, and log() makes an evaluation about twice as expensive as l2
-    [CPT_COST_NORMAL] = {"normal", prefix_alloc, normal_init, normal_eval, prefix_free, 2, 2, 2},
-    [CPT_COST_POISSON] = {"poisson", prefix_alloc, poisson_init, poisson_eval, prefix_free, 1, 1, 1},
-    [CPT_COST_L1] = {"l1", cpt_cost_l1_alloc, cpt_cost_l1_init, cpt_cost_l1_eval, cpt_cost_l1_free, 1, 1, 0},
+    [CPT_COST_NORMAL] = {"normal", prefix_alloc, normal_init, normal_eval, NULL, NULL, prefix_free, 2, 2, 2},
+    [CPT_COST_POISSON] = {"poisson", prefix_alloc, poisson_init, poisson_eval, NULL, NULL, prefix_free, 1, 1, 1},
+    [CPT_COST_L1] = {"l1", cpt_cost_l1_alloc, cpt_cost_l1_init, cpt_cost_l1_eval, cpt_cost_l1_eval_to,
+	                 cpt_cost_l1_eval_from, cpt_cost_l1_free, 1, 1, 0},
 };
 
 #define N_COSTS ((int)(sizeof(COST_SPECS) / sizeof(COST_SPECS[0])))
@@ -176,6 +179,8 @@ static cpt_cost cost_from_spec(const cost_spec *spec, int64_t n) {
 	cost.ctx = spec->alloc();
 	cost.init = spec->init;
 	cost.eval = spec->eval;
+	cost.eval_to = spec->eval_to;
+	cost.eval_from = spec->eval_from;
 	cost.n_params = spec->n_params;
 	cost.K = 0;
 	cost.min_len = spec->min_len;

@@ -192,8 +192,9 @@ static double pelt_value(const pelt_ws *w, const cpt_cost *cost, cpt_penalty pen
 	return pen.mbic ? v + log((double)(t - s)) : v;
 }
 
-// F[t] and prev[t] from every live candidate; vals[] keeps the values for pruning.
-static void pelt_evaluate(pelt_ws *w, const cpt_cost *cost, cpt_penalty pen, int64_t t) {
+// F[t] and prev[t] from every live candidate (the first with the smallest value); vals[] keeps the
+// values for pruning. One eval() per candidate, for the costs without a batch form.
+static void pelt_evaluate_each(pelt_ws *w, const cpt_cost *cost, cpt_penalty pen, int64_t t) {
 	double best = INFINITY;
 	int64_t arg = 0;
 	for (int64_t j = 0; j < w->n_r; j++) {
@@ -205,6 +206,34 @@ static void pelt_evaluate(pelt_ws *w, const cpt_cost *cost, cpt_penalty pen, int
 	}
 	w->F[t] = best;
 	w->prev[t] = arg;
+}
+
+// The same through the cost's batch form (l1): every candidate is evaluated with eval_to, then F[s] and
+// the MBIC term are added as pelt_value adds them, candidates dead at t are masked, and the first with
+// the smallest value wins, so F[t], prev[t] and vals[] are those of pelt_evaluate_each.
+static void pelt_evaluate_batch(pelt_ws *w, const cpt_cost *cost, cpt_penalty pen, int64_t t) {
+	cost->eval_to(cost->ctx, w->R, w->n_r, t, w->vals);
+	double best = INFINITY;
+	int64_t arg = 0;
+	for (int64_t j = 0; j < w->n_r; j++) {
+		double v = w->F[w->R[j]] + w->vals[j];
+		v = pen.mbic ? v + log((double)(t - w->R[j])) : v;
+		w->vals[j] = t >= w->dead_from[j] ? INFINITY : v;
+		if (w->vals[j] + pen.beta < best) {
+			best = w->vals[j] + pen.beta;
+			arg = w->R[j];
+		}
+	}
+	w->F[t] = best;
+	w->prev[t] = arg;
+}
+
+static void pelt_evaluate(pelt_ws *w, const cpt_cost *cost, cpt_penalty pen, int64_t t) {
+	if (cost->eval_to) {
+		pelt_evaluate_batch(w, cost, pen, t);
+	} else {
+		pelt_evaluate_each(w, cost, pen, t);
+	}
 }
 
 // Pruning (Killick et al. 2012, Theorem 3.1): if F[s] + C(s,t) + K > F[t], then for every t' at
@@ -282,6 +311,49 @@ typedef struct {
 	double gain;
 } binseg_segment;
 
+// Segments per batch call (Binseg, Dynp): the arrays live on the stack, so the loops allocate nothing.
+#define BATCH_CHUNK 64
+
+// Splits s in [lo, hi] (at most BATCH_CHUNK) through the cost's batch forms: both halves are evaluated
+// as by eval() in binseg_scan's loop and summed in the same order, so best and split are the same.
+static void binseg_scan_chunk(const cpt_cost *cost, binseg_segment *seg, int64_t lo, int64_t hi, double *best) {
+	int64_t s[BATCH_CHUNK];
+	double left[BATCH_CHUNK], right[BATCH_CHUNK];
+	int64_t count = hi - lo + 1;
+	for (int64_t j = 0; j < count; j++) {
+		s[j] = lo + j;
+	}
+	cost->eval_from(cost->ctx, seg->a, s, count, left);
+	cost->eval_to(cost->ctx, s, count, seg->b, right);
+	for (int64_t j = 0; j < count; j++) {
+		double v = left[j] + right[j];
+		if (v < *best) {
+			*best = v;
+			seg->split = s[j];
+		}
+	}
+}
+
+// The smallest C(a, s) + C(s, b) over the admissible s, the leftmost on ties, with seg->split set to it.
+static double binseg_scan(const cpt_cost *cost, int64_t m, binseg_segment *seg) {
+	double best = INFINITY;
+	int64_t last = seg->b - m;
+	if (cost->eval_to && cost->eval_from) {
+		for (int64_t lo = seg->a + m; lo <= last; lo += BATCH_CHUNK) {
+			binseg_scan_chunk(cost, seg, lo, last - lo < BATCH_CHUNK ? last : lo + BATCH_CHUNK - 1, &best);
+		}
+		return best;
+	}
+	for (int64_t s = seg->a + m; s <= last; s++) {
+		double v = cost->eval(cost->ctx, seg->a, s) + cost->eval(cost->ctx, s, seg->b);
+		if (v < best) {
+			best = v;
+			seg->split = s;
+		}
+	}
+	return best;
+}
+
 static int binseg_best_split(const cpt_cost *cost, int64_t m, binseg_segment *seg, cpt_budget *budget, char *err) {
 	seg->split = -1;
 	seg->gain = -INFINITY;
@@ -289,15 +361,7 @@ static int binseg_best_split(const cpt_cost *cost, int64_t m, binseg_segment *se
 		return 0;
 	}
 	double whole = cost->eval(cost->ctx, seg->a, seg->b);
-	double best = INFINITY;
-	for (int64_t s = seg->a + m; s <= seg->b - m; s++) {
-		double v = cost->eval(cost->ctx, seg->a, s) + cost->eval(cost->ctx, s, seg->b);
-		if (v < best) {
-			best = v;
-			seg->split = s;
-		}
-	}
-	seg->gain = whole - best;
+	seg->gain = whole - binseg_scan(cost, m, seg);
 	return budget_charge(budget, cost, 1 + 2 * (seg->b - seg->a - 2 * m + 1), err);
 }
 
@@ -420,15 +484,42 @@ static void dynp_first_row(dynp_ws *w, const cpt_cost *cost, int64_t n, int64_t 
 	}
 }
 
+// Starts s in [lo, hi] (at most BATCH_CHUNK) of the last segment [s, t) through the cost's eval_to: the
+// same sums as in dynp_best_start's loop, and the first smallest wins there too.
+static void dynp_scan_chunk(const dynp_ws *w, const cpt_cost *cost, int64_t lo, int64_t hi, int64_t t, double *best,
+                            int64_t *best_s) {
+	int64_t s[BATCH_CHUNK];
+	double c[BATCH_CHUNK];
+	int64_t count = hi - lo + 1;
+	for (int64_t j = 0; j < count; j++) {
+		s[j] = lo + j;
+	}
+	cost->eval_to(cost->ctx, s, count, t, c);
+	for (int64_t j = 0; j < count; j++) {
+		double v = w->prev_row[s[j]] + c[j];
+		if (v < *best) {
+			*best = v;
+			*best_s = s[j];
+		}
+	}
+}
+
 // Best start s of the last segment [s, t) of a (k + 1)-segment split, written to cur_row/arg.
 static void dynp_best_start(dynp_ws *w, const cpt_cost *cost, int64_t k, int64_t m, int64_t t) {
 	double best = INFINITY;
 	int64_t best_s = 0;
-	for (int64_t s = k * m; s <= t - m; s++) {
-		double v = w->prev_row[s] + cost->eval(cost->ctx, s, t);
-		if (v < best) {
-			best = v;
-			best_s = s;
+	int64_t last = t - m;
+	if (cost->eval_to) {
+		for (int64_t lo = k * m; lo <= last; lo += BATCH_CHUNK) {
+			dynp_scan_chunk(w, cost, lo, last - lo < BATCH_CHUNK ? last : lo + BATCH_CHUNK - 1, t, &best, &best_s);
+		}
+	} else {
+		for (int64_t s = k * m; s <= last; s++) {
+			double v = w->prev_row[s] + cost->eval(cost->ctx, s, t);
+			if (v < best) {
+				best = v;
+				best_s = s;
+			}
 		}
 	}
 	w->cur_row[t] = best;

@@ -33,6 +33,8 @@ typedef struct cpt_cost {
     void *ctx;
     int (*init)(void *ctx, const double *x, int64_t n, char *err);
     double (*eval)(void *ctx, int64_t a, int64_t b);   // segment [a, b)
+    void (*eval_to)(void *ctx, const int64_t *a, int64_t count, int64_t b, double *out); // optional batch
+    void (*eval_from)(void *ctx, int64_t a, const int64_t *b, int64_t count, double *out); // and its twin
     int n_params;                                      // for BIC / MBIC / AIC
     double K;                                          // Theorem 3.1 pruning constant
     int64_t min_len;                                   // 2 for 'normal'
@@ -48,6 +50,10 @@ To add a cost:
 2. Add a `cpt_cost_kind` and a row to `COST_SPECS` in `cost.c`: name, functions, `n_params`, `min_len`
    and `eval_weight`, the cost of one `eval` relative to an O(1) evaluation, which scales
    `cpt_max_evaluations`. State in a comment why K = 0 (or another K) is valid.
+3. Optionally the batch forms `eval_to`, `out[j] = eval(a[j], b)`, and `eval_from`, `out[j] = eval(a,
+   b[j])`, bit for bit, if evaluating several segments with a common end or start together is faster.
+   PELT uses `eval_to` for the candidates of a step, Dynp for the starts of the last segment, and
+   Binseg both for the split points; l1 has them.
 4. Add a naive evaluation to `test/c/test_core.c` and to `test/python/check_optimality.py`.
 
 ## DuckDB API usage
