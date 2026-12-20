@@ -63,6 +63,11 @@ smallest value m and the sum `below` of the k smaller values. Then
 
 Memory: ⌈log₂ N⌉ levels, each with a uint32 rank array and a double prefix-sum array.
 
+A descent is a chain of dependent loads, so segments with a common end (PELT's candidates at one step,
+Dynp's last segments, Binseg's right halves) or start (Binseg's left halves) are evaluated four at a time with their descents
+interleaved level by level (`cpt_cost_l1_eval_to`, `cpt_cost_l1_eval_from`). Each descent runs the same
+steps as a single evaluation, so the values are identical.
+
 ## Penalties
 
 p is the number of parameters per segment: 1 for l2, poisson and l1, and 2 for normal.

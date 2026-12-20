@@ -57,7 +57,12 @@ joern_leaks crap`, and
 - No per-iteration allocation in algorithm loops; workspaces are allocated once per call.
 - Every new cost or algorithm needs a brute-force counterpart in `test/c/test_core.c`.
 - Allocate in `src/core` with `cpt_malloc` / `cpt_calloc` / `cpt_realloc` (`cpt_alloc.h`), so that
-  `test_core`'s fault injection covers the out-of-memory path.
+  `test_core`'s fault injection covers the out-of-memory path. For arrays use `cpt_malloc_array(count,
+  size)` and its calloc/realloc twins, and `cpt_size_mul` for any other size product: they saturate
+  instead of wrapping, which matters where size_t is 32 bits (wasm), and the allocation then fails as
+  out of memory.
+- No intentional unsigned wrap-around: `make test_core` built with clang checks
+  `-fsanitize=unsigned-integer-overflow`.
 - Keep every function at CRAP < 10 (`make crap`, checked in CI). In practice that means cyclomatic
   complexity below 10 and tests for every branch. Prefer small functions that compute a value from their
   arguments (`binseg_pick`, `binseg_done`, `segment_moments`), explicit workspace structs with alloc/free

@@ -30,7 +30,7 @@ static int bkps_alloc(cpt_bkps *out, int64_t count, char *err) {
 	if (count == 0) {
 		return 0;
 	}
-	out->pos = (int64_t *)cpt_malloc(sizeof(int64_t) * (size_t)count);
+	out->pos = (int64_t *)cpt_malloc_array((size_t)count, sizeof(int64_t));
 	if (!out->pos) {
 		return out_of_memory(err, "the result");
 	}
@@ -161,11 +161,11 @@ static void pelt_ws_free(pelt_ws *w) {
 
 static int pelt_ws_alloc(pelt_ws *w, int64_t n, double beta, char *err) {
 	size_t n1 = (size_t)n + 1;
-	w->F = (double *)cpt_malloc(sizeof(double) * n1);
+	w->F = (double *)cpt_malloc_array(n1, sizeof(double));
 	w->prev = (int64_t *)cpt_calloc(n1, sizeof(int64_t));
-	w->R = (int64_t *)cpt_malloc(sizeof(int64_t) * n1);
-	w->dead_from = (int64_t *)cpt_malloc(sizeof(int64_t) * n1);
-	w->vals = (double *)cpt_malloc(sizeof(double) * n1);
+	w->R = (int64_t *)cpt_malloc_array(n1, sizeof(int64_t));
+	w->dead_from = (int64_t *)cpt_malloc_array(n1, sizeof(int64_t));
+	w->vals = (double *)cpt_malloc_array(n1, sizeof(double));
 	w->n_r = 0;
 	if (!w->F || !w->prev || !w->R || !w->dead_from || !w->vals) {
 		pelt_ws_free(w);
@@ -192,8 +192,9 @@ static double pelt_value(const pelt_ws *w, const cpt_cost *cost, cpt_penalty pen
 	return pen.mbic ? v + log((double)(t - s)) : v;
 }
 
-// F[t] and prev[t] from every live candidate; vals[] keeps the values for pruning.
-static void pelt_evaluate(pelt_ws *w, const cpt_cost *cost, cpt_penalty pen, int64_t t) {
+// F[t] and prev[t] from every live candidate (the first with the smallest value); vals[] keeps the
+// values for pruning. One eval() per candidate, for the costs without a batch form.
+static void pelt_evaluate_each(pelt_ws *w, const cpt_cost *cost, cpt_penalty pen, int64_t t) {
 	double best = INFINITY;
 	int64_t arg = 0;
 	for (int64_t j = 0; j < w->n_r; j++) {
@@ -205,6 +206,34 @@ static void pelt_evaluate(pelt_ws *w, const cpt_cost *cost, cpt_penalty pen, int
 	}
 	w->F[t] = best;
 	w->prev[t] = arg;
+}
+
+// The same through the cost's batch form (l1): every candidate is evaluated with eval_to, then F[s] and
+// the MBIC term are added as pelt_value adds them, candidates dead at t are masked, and the first with
+// the smallest value wins, so F[t], prev[t] and vals[] are those of pelt_evaluate_each.
+static void pelt_evaluate_batch(pelt_ws *w, const cpt_cost *cost, cpt_penalty pen, int64_t t) {
+	cost->eval_to(cost->ctx, w->R, w->n_r, t, w->vals);
+	double best = INFINITY;
+	int64_t arg = 0;
+	for (int64_t j = 0; j < w->n_r; j++) {
+		double v = w->F[w->R[j]] + w->vals[j];
+		v = pen.mbic ? v + log((double)(t - w->R[j])) : v;
+		w->vals[j] = t >= w->dead_from[j] ? INFINITY : v;
+		if (w->vals[j] + pen.beta < best) {
+			best = w->vals[j] + pen.beta;
+			arg = w->R[j];
+		}
+	}
+	w->F[t] = best;
+	w->prev[t] = arg;
+}
+
+static void pelt_evaluate(pelt_ws *w, const cpt_cost *cost, cpt_penalty pen, int64_t t) {
+	if (cost->eval_to) {
+		pelt_evaluate_batch(w, cost, pen, t);
+	} else {
+		pelt_evaluate_each(w, cost, pen, t);
+	}
 }
 
 // Pruning (Killick et al. 2012, Theorem 3.1): if F[s] + C(s,t) + K > F[t], then for every t' at
@@ -282,6 +311,49 @@ typedef struct {
 	double gain;
 } binseg_segment;
 
+// Segments per batch call (Binseg, Dynp): the arrays live on the stack, so the loops allocate nothing.
+#define BATCH_CHUNK 64
+
+// Splits s in [lo, hi] (at most BATCH_CHUNK) through the cost's batch forms: both halves are evaluated
+// as by eval() in binseg_scan's loop and summed in the same order, so best and split are the same.
+static void binseg_scan_chunk(const cpt_cost *cost, binseg_segment *seg, int64_t lo, int64_t hi, double *best) {
+	int64_t s[BATCH_CHUNK];
+	double left[BATCH_CHUNK], right[BATCH_CHUNK];
+	int64_t count = hi - lo + 1;
+	for (int64_t j = 0; j < count; j++) {
+		s[j] = lo + j;
+	}
+	cost->eval_from(cost->ctx, seg->a, s, count, left);
+	cost->eval_to(cost->ctx, s, count, seg->b, right);
+	for (int64_t j = 0; j < count; j++) {
+		double v = left[j] + right[j];
+		if (v < *best) {
+			*best = v;
+			seg->split = s[j];
+		}
+	}
+}
+
+// The smallest C(a, s) + C(s, b) over the admissible s, the leftmost on ties, with seg->split set to it.
+static double binseg_scan(const cpt_cost *cost, int64_t m, binseg_segment *seg) {
+	double best = INFINITY;
+	int64_t last = seg->b - m;
+	if (cost->eval_to && cost->eval_from) {
+		for (int64_t lo = seg->a + m; lo <= last; lo += BATCH_CHUNK) {
+			binseg_scan_chunk(cost, seg, lo, last - lo < BATCH_CHUNK ? last : lo + BATCH_CHUNK - 1, &best);
+		}
+		return best;
+	}
+	for (int64_t s = seg->a + m; s <= last; s++) {
+		double v = cost->eval(cost->ctx, seg->a, s) + cost->eval(cost->ctx, s, seg->b);
+		if (v < best) {
+			best = v;
+			seg->split = s;
+		}
+	}
+	return best;
+}
+
 static int binseg_best_split(const cpt_cost *cost, int64_t m, binseg_segment *seg, cpt_budget *budget, char *err) {
 	seg->split = -1;
 	seg->gain = -INFINITY;
@@ -289,15 +361,7 @@ static int binseg_best_split(const cpt_cost *cost, int64_t m, binseg_segment *se
 		return 0;
 	}
 	double whole = cost->eval(cost->ctx, seg->a, seg->b);
-	double best = INFINITY;
-	for (int64_t s = seg->a + m; s <= seg->b - m; s++) {
-		double v = cost->eval(cost->ctx, seg->a, s) + cost->eval(cost->ctx, s, seg->b);
-		if (v < best) {
-			best = v;
-			seg->split = s;
-		}
-	}
-	seg->gain = whole - best;
+	seg->gain = whole - binseg_scan(cost, m, seg);
 	return budget_charge(budget, cost, 1 + 2 * (seg->b - seg->a - 2 * m + 1), err);
 }
 
@@ -348,7 +412,7 @@ int cpt_binseg(const cpt_cost *cost, int64_t n, int64_t n_bkps, double pen, int6
 		return bkps_single(n, out, err);
 	}
 	// Segments are kept in position order; at most n / m of them can exist.
-	binseg_segment *segs = (binseg_segment *)cpt_malloc(sizeof(binseg_segment) * (size_t)(n / m + 1));
+	binseg_segment *segs = (binseg_segment *)cpt_malloc_array((size_t)(n / m + 1), sizeof(binseg_segment));
 	if (!segs) {
 		return out_of_memory(err, "the segment list");
 	}
@@ -402,9 +466,11 @@ static void dynp_ws_free(dynp_ws *w) {
 
 static int dynp_ws_alloc(dynp_ws *w, int64_t n, int64_t n_seg, char *err) {
 	w->n1 = (size_t)n + 1;
-	w->prev_row = (double *)cpt_malloc(sizeof(double) * w->n1);
-	w->cur_row = (double *)cpt_malloc(sizeof(double) * w->n1);
-	w->arg = (int64_t *)cpt_calloc(w->n1 * (size_t)n_seg, sizeof(int64_t));
+	w->prev_row = (double *)cpt_malloc_array(w->n1, sizeof(double));
+	w->cur_row = (double *)cpt_malloc_array(w->n1, sizeof(double));
+	// Where size_t is 32 bits, n1 * n_seg wraps for n = 65536, n_bkps = 65535 (65537 * 65536 = 2^32 + 65536),
+	// which would leave a table of 65536 entries for dynp_row to write past; saturated, the allocation fails.
+	w->arg = (int64_t *)cpt_calloc_array(cpt_size_mul(w->n1, (size_t)n_seg), sizeof(int64_t));
 	if (!w->prev_row || !w->cur_row || !w->arg) {
 		dynp_ws_free(w);
 		return out_of_memory(err, "the DP table");
@@ -418,15 +484,42 @@ static void dynp_first_row(dynp_ws *w, const cpt_cost *cost, int64_t n, int64_t 
 	}
 }
 
+// Starts s in [lo, hi] (at most BATCH_CHUNK) of the last segment [s, t) through the cost's eval_to: the
+// same sums as in dynp_best_start's loop, and the first smallest wins there too.
+static void dynp_scan_chunk(const dynp_ws *w, const cpt_cost *cost, int64_t lo, int64_t hi, int64_t t, double *best,
+                            int64_t *best_s) {
+	int64_t s[BATCH_CHUNK];
+	double c[BATCH_CHUNK];
+	int64_t count = hi - lo + 1;
+	for (int64_t j = 0; j < count; j++) {
+		s[j] = lo + j;
+	}
+	cost->eval_to(cost->ctx, s, count, t, c);
+	for (int64_t j = 0; j < count; j++) {
+		double v = w->prev_row[s[j]] + c[j];
+		if (v < *best) {
+			*best = v;
+			*best_s = s[j];
+		}
+	}
+}
+
 // Best start s of the last segment [s, t) of a (k + 1)-segment split, written to cur_row/arg.
 static void dynp_best_start(dynp_ws *w, const cpt_cost *cost, int64_t k, int64_t m, int64_t t) {
 	double best = INFINITY;
 	int64_t best_s = 0;
-	for (int64_t s = k * m; s <= t - m; s++) {
-		double v = w->prev_row[s] + cost->eval(cost->ctx, s, t);
-		if (v < best) {
-			best = v;
-			best_s = s;
+	int64_t last = t - m;
+	if (cost->eval_to) {
+		for (int64_t lo = k * m; lo <= last; lo += BATCH_CHUNK) {
+			dynp_scan_chunk(w, cost, lo, last - lo < BATCH_CHUNK ? last : lo + BATCH_CHUNK - 1, t, &best, &best_s);
+		}
+	} else {
+		for (int64_t s = k * m; s <= last; s++) {
+			double v = w->prev_row[s] + cost->eval(cost->ctx, s, t);
+			if (v < best) {
+				best = v;
+				best_s = s;
+			}
 		}
 	}
 	w->cur_row[t] = best;
@@ -505,7 +598,7 @@ static int grow(void **items, int64_t *cap, int64_t need, size_t elem, char *err
 	while (cap2 < need) {
 		cap2 *= 2;
 	}
-	void *p = cpt_realloc(*items, elem * (size_t)cap2);
+	void *p = cpt_realloc_array(*items, (size_t)cap2, elem);
 	if (!p) {
 		return out_of_memory(err, "the CROPS state");
 	}

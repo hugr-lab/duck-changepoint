@@ -4,7 +4,7 @@
 |---|---|---|---|
 | SQL logic tests | `make test_release` (`make test_debug`) | yes | `test/sql/*.test` in DuckDB's unittest: results, errors, NULL/empty handling, overloads, GROUP BY, synthetic series |
 | DuckDB 1.5.x | `make test_compat` on the `v1.5.x` branch | there | the same SQL tests with DuckDB 1.5.6, on the stable C API build |
-| Core C tests | `make test_core` | yes (CI) | `test/c/test_core.c` under ASan + UBSan: costs vs naive formulas, PELT vs Optimal Partitioning, Dynp vs exhaustive search, valid segmentations, l1 ranks vs a qsort by (value, position) |
+| Core C tests | `make test_core` | yes (CI) | `test/c/test_core.c` under ASan + UBSan (with clang also `unsigned-integer-overflow`; every check aborts): costs vs naive formulas, PELT vs Optimal Partitioning, Dynp vs exhaustive search, valid segmentations, l1 ranks vs a qsort by (value, position), batch `eval_to`/`eval_from` vs `eval` bit for bit, Binseg and Dynp with and without them |
 | Concurrency (core) | `make test_threads` | yes (CI) | `test/c/test_threads.c` under ThreadSanitizer: 8 threads run every algorithm on series from one shared buffer and match a single-threaded reference |
 | ruptures cross-check | `make compare_ruptures` | manual | 200 random series: PELT (l2, l1), Binseg (pen, n_bkps), Dynp |
 | Optimality | `make check_optimality` | manual | PELT vs unpruned O(n²) Optimal Partitioning, all costs, min_size 1–5, value penalties and MBIC |
@@ -12,7 +12,7 @@
 | Leaks (static) | `make joern_leaks` | manual | Joern audit: every allocation and `duckdb_create_*` is released, returned or struct-owned |
 | CRAP | `make crap` | yes (CI) | every C function in `src/` has CRAP < 10: complexity from lizard, line coverage from one LCOV report over all the tests above, scored by `tools/crap/crap_cpp.py` (shared with mssql-extension and duck-emeans) |
 | CRAP tooling | `uvx pytest tools/crap` | manual | `crap_cpp.py --selftest` (the formula, the lizard and LCOV parsing, the joins) and `crap.py`'s helpers |
-| Benchmark | `make bench` | manual | `bench/bench.sql`: PELT (l2, l1), Binseg (l2, l1) and CROPS on single series of 1e4 to 1e6 points, median of 3; results go to the README and docs/HISTORY.md |
+| Benchmark | `make bench` | manual | `bench/bench.sql`: PELT (l2, l1), Binseg (l2, l1), Dynp (l2, l1) and CROPS on single series of 1e4 to 1e6 points, median of 3; results go to the README and docs/HISTORY.md |
 | R changepoint | `make test` in `duck-changepoint-reference` | manual | Nile, Lai2005fig4, wave.c44137, ftse100 |
 
 ## SQL tests (`test/sql/`)

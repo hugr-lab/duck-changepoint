@@ -10,6 +10,9 @@
 //   - every allocation failing in turn gives an "out of memory" error and no leak (needs
 //     -DCPT_FAULT_INJECTION, see src/include/cpt_alloc.h; leaks are caught by ASan/LSan and `leaks`)
 //   - work limits hit at every stage stop cleanly; invalid arguments are rejected
+//   - array allocations whose size overflows size_t fail as out of memory instead of wrapping
+//   - a cost's batch evaluations (eval_to, eval_from) equal eval() bit for bit, for every count and
+//     remainder, and Binseg and Dynp through them give the segmentations they give with eval() alone
 //   - the l1 ranks (radix sort) equal a qsort by (value, position), with ties, signed zeros and extremes
 //   - the online detector: its statistic, alarms and change estimates equal a naive recomputation over
 //     every candidate after every point; few candidates survive; the trained baseline is right; feeding in
@@ -17,6 +20,7 @@
 
 #include "algo.h"
 #include "cost.h"
+#include "cpt_alloc.h"
 #include "online.h"
 
 #include <float.h>
@@ -389,6 +393,133 @@ static int test_l1_ranks(void) {
 				x[i] = rank_value(kind);
 			}
 			CHECK(ranks_match(x, sizes[s]), "l1 ranks differ from qsort: n=%lld kind=%d", (long long)sizes[s], kind);
+			checks++;
+		}
+		free(x);
+	}
+	return checks;
+}
+
+// Sizes that overflow size_t saturate, and the allocation fails instead of returning a short block.
+static int test_size_overflow(void) {
+	size_t half = SIZE_MAX / 2 + 1;
+	CHECK(cpt_size_mul(half, 2) == SIZE_MAX && cpt_size_mul(2, half) == SIZE_MAX, "size product did not saturate");
+	CHECK(cpt_size_mul(SIZE_MAX, 0) == 0 && cpt_size_mul(0, SIZE_MAX) == 0 && cpt_size_mul(6, 7) == 42,
+	      "size product wrong");
+	CHECK(cpt_size_mul(cpt_size_mul(half, 2), 8) == SIZE_MAX, "a saturated product did not stay saturated");
+	CHECK(cpt_malloc_array(half, 2) == NULL && cpt_calloc_array(half, 2) == NULL &&
+	          cpt_realloc_array(NULL, half, 2) == NULL,
+	      "an overflowing array allocation succeeded");
+	void *p = cpt_malloc_array(4, sizeof(double));
+	void *q = cpt_calloc_array(4, sizeof(double));
+	void *r = cpt_realloc_array(NULL, 4, sizeof(double));
+	CHECK(p && q && r, "a small array allocation failed");
+	free(p);
+	free(q);
+	free(r);
+	return 5;
+}
+
+// eval_to must return exactly eval()'s values: PELT's results depend on it bit for bit.
+static int eval_to_matches(const cpt_cost *cost, int64_t n) {
+	int64_t a[23];
+	double got[23];
+	int ok = 1;
+	for (int64_t count = 0; count <= 23; count++) {
+		int64_t b = 1 + (int64_t)(uniform() * n);
+		for (int64_t j = 0; j < count; j++) {
+			a[j] = (int64_t)(uniform() * b); // unsorted, repeated starts allowed
+		}
+		cost->eval_to(cost->ctx, a, count, b, got);
+		for (int64_t j = 0; j < count; j++) {
+			double want = cost->eval(cost->ctx, a[j], b);
+			ok = ok && memcmp(&got[j], &want, sizeof(double)) == 0;
+		}
+	}
+	return ok;
+}
+
+static int eval_from_matches(const cpt_cost *cost, int64_t n) {
+	int64_t b[23];
+	double got[23];
+	int ok = 1;
+	for (int64_t count = 0; count <= 23; count++) {
+		int64_t a = (int64_t)(uniform() * n);
+		for (int64_t j = 0; j < count; j++) {
+			b[j] = a + 1 + (int64_t)(uniform() * (n - a)); // unsorted, repeated ends allowed
+		}
+		cost->eval_from(cost->ctx, a, b, count, got);
+		for (int64_t j = 0; j < count; j++) {
+			double want = cost->eval(cost->ctx, a, b[j]);
+			ok = ok && memcmp(&got[j], &want, sizeof(double)) == 0;
+		}
+	}
+	return ok;
+}
+
+// Binseg with the batch forms against the same cost with them removed: the same splits, including
+// segments longer than one batch chunk (64 split points) and ties between equal values.
+static int binseg_batch_matches(const cpt_cost *cost, int64_t n) {
+	cpt_cost each = *cost;
+	each.eval_to = NULL;
+	each.eval_from = NULL;
+	char err[CPT_ERR_LEN];
+	int ok = 1;
+	for (int64_t min_size = 1; min_size <= 4; min_size++) {
+		for (int64_t n_bkps = -1; n_bkps <= 3; n_bkps += 2) {
+			cpt_bkps x, y;
+			ok = ok && cpt_binseg(cost, n, n_bkps, 4.0, min_size, NULL, &x, err) == 0 &&
+			     cpt_binseg(&each, n, n_bkps, 4.0, min_size, NULL, &y, err) == 0 && x.count == y.count &&
+			     (x.count == 0 || memcmp(x.pos, y.pos, sizeof(int64_t) * (size_t)x.count) == 0);
+			cpt_bkps_free(&x);
+			cpt_bkps_free(&y);
+		}
+	}
+	return ok;
+}
+
+// Dynp likewise, on the first n' = min(n, 300) points (Dynp is O(n_bkps n^2)), which still spans
+// several batch chunks.
+static int dynp_batch_matches(const cpt_cost *cost, int64_t n) {
+	cpt_cost each = *cost;
+	each.eval_to = NULL;
+	each.eval_from = NULL;
+	int64_t np = n < 300 ? n : 300;
+	char err[CPT_ERR_LEN];
+	int ok = 1;
+	for (int64_t min_size = 1; min_size <= 3; min_size++) {
+		for (int64_t n_bkps = 0; n_bkps <= 3 && (n_bkps + 1) * min_size <= np; n_bkps++) {
+			cpt_bkps x, y;
+			ok = ok && cpt_dynp(cost, np, n_bkps, min_size, NULL, &x, err) == 0 &&
+			     cpt_dynp(&each, np, n_bkps, min_size, NULL, &y, err) == 0 && x.count == y.count &&
+			     memcmp(x.pos, y.pos, sizeof(int64_t) * (size_t)x.count) == 0;
+			cpt_bkps_free(&x);
+			cpt_bkps_free(&y);
+		}
+	}
+	return ok;
+}
+
+static int test_eval_to(void) {
+	int checks = 0;
+	for (int iter = 0; iter < 80; iter++) {
+		cpt_cost_kind kind = (cpt_cost_kind)(iter % 4);
+		int64_t n = 1 + (int64_t)(uniform() * (iter < 40 ? 20 : 3000));
+		double *x = malloc(sizeof(double) * (size_t)n);
+		make_series(x, n, kind);
+		cpt_cost cost;
+		char err[CPT_ERR_LEN];
+		if (cpt_cost_create(kind, x, n, &cost, err) == 0) {
+			CHECK(!cost.eval_to || eval_to_matches(&cost, n), "cost %d n=%lld: eval_to differs from eval", kind,
+			      (long long)n);
+			CHECK(!cost.eval_from || eval_from_matches(&cost, n), "cost %d n=%lld: eval_from differs from eval", kind,
+			      (long long)n);
+			CHECK(!cost.eval_from || binseg_batch_matches(&cost, n),
+			      "cost %d n=%lld: Binseg differs with the batch forms", kind, (long long)n);
+			CHECK(!cost.eval_to || dynp_batch_matches(&cost, n), "cost %d n=%lld: Dynp differs with the batch forms",
+			      kind, (long long)n);
+			CHECK(kind != CPT_COST_L1 || (cost.eval_to && cost.eval_from), "l1 has no batch forms");
+			cpt_cost_destroy(&cost);
 			checks++;
 		}
 		free(x);
@@ -784,6 +915,8 @@ int main(void) {
 	checks += test_interrupts();
 	checks += test_invalid_arguments();
 	checks += test_l1_ranks();
+	checks += test_eval_to();
+	checks += test_size_overflow();
 	checks += test_online_exact();
 	checks += test_online_pruning();
 	checks += test_online_training();
