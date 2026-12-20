@@ -9,6 +9,43 @@ of 3 (one series per query) before and after, on the same machine, and the setup
 
 Timings on a shared laptop vary by a few percent between runs; differences below about 5% are noise.
 
+## 2026-12-20: CROPS shares cost evaluations between its two pending PELT runs (l1)
+
+Before: 7f464ff (#14's branch). After: the commit that adds this entry.
+
+CROPS runs PELT once per penalty it visits, 31 times for l1 on 1e5 points, and runs at nearby
+penalties keep nearly the same candidates. Sampled every 100 steps, evaluating the union of the
+candidate sets instead of each set separately would need 1.8× fewer evaluations for pairs of runs,
+and 21× fewer for all 31 runs at once. The search is depth first, and a run needs its parent's
+result, so the runs that can share are the two halves just pushed. For costs with a batch form (l1),
+those two go through one sweep (`pelt_many`), and the search uses the results in its own order. The
+runs and results are unchanged (test_core compares them bit for bit with the sequential search). l2,
+normal and poisson keep one run at a time: for them the union costs more than it saves (l2 CROPS was
+30% slower shared). Sweeps of up to 4 or 8 runs gave the same times as 2, since the depth-first search
+never has more than two runs pending. Sharing the workspace allocator made l2 PELT 10% slower until it
+was forced inline.
+
+Core-only runs, old and new alternating, median of 3: l1 CROPS 1e5, β from 2 ln n to 20 ln n,
+31 runs: 28.70 → 20.60 s (−28%), peak memory 28 → 32 MB (one more PELT workspace and the shared
+arrays, 72 bytes per point). l2 CROPS 1e5: 1.158 → 1.157 s; PELT unchanged. The new l1 CROPS bench
+row (1e4, 5 segmentations, few pairs to share) gains 5%.
+
+| case | before | after |
+|---|---|---|
+| l2 PELT, 1e4, segments of 600 | 0.008 s | 0.008 s |
+| l2 PELT, 1e5, segments of 600 | 0.077 s | 0.078 s |
+| l2 PELT, 1e6, segments of 600 | 0.786 s | 0.790 s |
+| l2 PELT, 1e5, 3 changes | 2.204 s | 2.204 s |
+| l1 PELT, 1e5, segments of 600 | 0.509 s | 0.506 s |
+| l1 PELT, 1e6, segments of 600 | 7.100 s | 7.072 s |
+| l1 PELT, 1e5, 3 changes | 5.108 s | 5.129 s |
+| l2 Binseg, 1e6, 3 changes | 0.016 s | 0.016 s |
+| l1 Binseg, 1e6, 3 changes | 0.347 s | 0.343 s |
+| l2 Dynp, 1e4, 3 change points | 0.195 s | 0.196 s |
+| l1 Dynp, 1e4, 3 change points | 2.561 s | 2.555 s |
+| l2 CROPS, 1e5, segments of 600, β from 2 ln n to 20 ln n | 1.150 s | 1.161 s |
+| l1 CROPS, 1e4, segments of 600, β from 2 ln n to 20 ln n | 0.259 s | 0.247 s |
+
 ## 2026-12-20: l1 Dynp evaluates four segment starts at a time
 
 Before: d941052 (#17). After: the commit that adds this entry.

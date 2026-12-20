@@ -608,7 +608,7 @@ static int crops_matches(const cpt_cost *cost, int64_t n, double lo, double hi, 
 	return ok;
 }
 
-// Every cost, penalty ranges from narrow to wide (many sweeps of up to four runs), min_size 1 and 3.
+// Every cost, penalty ranges from narrow to wide (many shared sweeps of two runs for l1), min_size 1 and 3.
 static int test_crops_shared(void) {
 	int checks = 0;
 	for (int iter = 0; iter < 48; iter++) {
