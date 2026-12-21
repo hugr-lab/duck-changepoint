@@ -13,6 +13,31 @@ On the `v1.5.x` branch: the entries below were measured on `main`, built for Duc
 the same core since the port of hugr-lab/duck-changepoint#14 (everything but the interrupt hook, which
 the stable C API cannot provide). Commit hashes and PR numbers in the entries refer to `main`.
 
+## 2026-12-21: v1.5.x gets main's l1 speedups (port of #14)
+
+Before: 8f90cb7 (`v1.5.x`). After: the commit that adds this entry. DuckDB 1.5.6, `make bench`, median
+of 3, load average 3–6 (a second round, at load up to 18, was discarded).
+
+| case | before (8f90cb7) | after |
+|---|---|---|
+| l2 PELT, 1e4, segments of 600 | 0.007 s | 0.007 s |
+| l2 PELT, 1e5, segments of 600 | 0.078 s | 0.079 s |
+| l2 PELT, 1e6, segments of 600 | 0.804 s | 0.806 s |
+| l2 PELT, 1e5, 3 changes | 2.216 s | 2.783 s ¹ |
+| **l1 PELT, 1e5, segments of 600** | 0.702 s | **0.504 s** (−28%) |
+| **l1 PELT, 1e6, segments of 600** | 9.185 s | **7.057 s** (−23%) |
+| **l1 PELT, 1e5, 3 changes** | 8.752 s | **5.083 s** (−42%) |
+| l2 Binseg, 1e6, 3 changes | 0.016 s | 0.015 s |
+| **l1 Binseg, 1e6, 3 changes** | 0.688 s | **0.309 s** (−55%) |
+| l2 Dynp, 1e4, 3 change points | 0.304 s | 0.211 s |
+| **l1 Dynp, 1e4, 3 change points** | 3.483 s | **2.705 s** (−22%) |
+| l2 CROPS, 1e5, segments of 600, β 2 ln n … 20 ln n | 1.197 s | 1.169 s |
+| **l1 CROPS, 1e4, segments of 600, β 2 ln n … 20 ln n** | 0.373 s | **0.247 s** (−34%) |
+
+¹ Noise: run alone, old and new alternating five times each, this row takes the same time with both
+builds (medians 4.01 and 4.07 s, at a higher load). l2 Dynp's 0.304 → 0.211 s matches the 7% gain
+measured on `main`, plus noise.
+
 ## 2026-12-20: CROPS shares cost evaluations between its two pending PELT runs (l1)
 
 Before: 7f464ff (#14's branch). After: the commit that adds this entry.
