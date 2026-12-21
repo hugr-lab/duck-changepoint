@@ -1,5 +1,7 @@
 # DuckDB Changepoint Extension (`cpt`)
 
+![The annual flow of the Nile at Aswan, 1871–1970, with the change cpt_pelt finds after 1898: the mean flow drops from 1098 to 850](docs/social-preview.png)
+
 Offline change point detection inside DuckDB: PELT, binary segmentation, exact dynamic programming
 and CROPS penalty sweeps over four segment costs (mean, mean + variance, Poisson rate, median).
 For DuckDB 2.0: a C++ extension, built with DuckDB, whose numerical core and SQL functions are C11. For
