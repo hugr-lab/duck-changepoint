@@ -380,7 +380,9 @@ PELT runs in linear expected time when the number of change points grows with n.
 change points in a very long series, little can be pruned inside the long segments and the run time
 approaches O(n²). Binary segmentation stays O(n log n) in that case: on 1e5 points with 3 changes it
 takes 2 ms, against about 2 s for l2 PELT and 5 s for l1 PELT, where each evaluation costs O(log n)
-(the rows with 3 changes above). `cpt_dynp` is O(n_bkps · n²) and meant for series up to roughly 1e4
+(the rows with 3 changes above). PELT's pruning cannot remove the candidates inside a long segment
+without changing its results; [docs/algorithms.md](docs/algorithms.md#long-series-with-few-change-points)
+explains why, what was measured, and when Binseg is the better choice. `cpt_dynp` is O(n_bkps · n²) and meant for series up to roughly 1e4
 points.
 
 ## Limits and cancellation
