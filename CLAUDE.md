@@ -49,7 +49,8 @@ Use `rtk` as a command prefix in this environment (see the user's global instruc
 - `generate_series` has no DOUBLE overload; build penalty grids from `range()`.
 - The sqllogictest runner stops at the first failing file.
 - Every C function stays at CRAP < 10 (`make crap`): small, single-purpose functions; core allocation
-  through `cpt_malloc`/`cpt_calloc`/`cpt_realloc` so fault injection reaches the out-of-memory paths.
+  through `cpt_malloc`/`cpt_calloc`/`cpt_realloc` so fault injection reaches the out-of-memory paths;
+  arrays through `cpt_malloc_array` and friends, whose size products cannot wrap.
 - No mutable global or static state in src/: calls run concurrently on DuckDB's threads
   (`make test_threads`, `test/sql/cpt_threads.test`).
 - A C API scalar function cannot be interrupted: new loops must charge `cpt_budget` (see algo.c)

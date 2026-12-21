@@ -421,7 +421,7 @@ These are run by hand:
 ```sh
 make compare_ruptures   # 200 random series against ruptures
 make check_optimality   # PELT against unpruned Optimal Partitioning
-make bench              # timings above
+make bench              # the timings in Performance
 make joern_leaks        # static allocation/release audit with Joern
 ```
 

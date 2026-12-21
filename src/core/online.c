@@ -28,11 +28,11 @@ static int hull_reserve(cpt_hull *h, char *err) {
 		return 0;
 	}
 	int64_t cap = h->cap ? h->cap * 2 : 8;
-	int64_t *tau = (int64_t *)cpt_realloc(h->tau, sizeof(int64_t) * (size_t)cap);
+	int64_t *tau = (int64_t *)cpt_realloc_array(h->tau, (size_t)cap, sizeof(int64_t));
 	if (tau) {
 		h->tau = tau;
 	}
-	double *v = tau ? (double *)cpt_realloc(h->v, sizeof(double) * (size_t)cap) : NULL;
+	double *v = tau ? (double *)cpt_realloc_array(h->v, (size_t)cap, sizeof(double)) : NULL;
 	if (!v) {
 		snprintf(err, CPT_ERR_LEN, "out of memory growing the online detector");
 		return 1;
@@ -193,7 +193,7 @@ static int alarms_push(cpt_online_alarms *alarms, cpt_online_alarm a, char *err)
 	if (alarms->count == alarms->cap) {
 		int64_t cap = alarms->cap ? alarms->cap * 2 : 4;
 		cpt_online_alarm *items =
-		    (cpt_online_alarm *)cpt_realloc(alarms->items, sizeof(cpt_online_alarm) * (size_t)cap);
+		    (cpt_online_alarm *)cpt_realloc_array(alarms->items, (size_t)cap, sizeof(cpt_online_alarm));
 		if (!items) {
 			snprintf(err, CPT_ERR_LEN, "out of memory recording an alarm");
 			return 1;
@@ -333,8 +333,8 @@ static int take_hull(cursor *c, cpt_hull *h, int64_t len, char *err) {
 		return 1;
 	}
 	size_t cap = (size_t)(len > 0 ? len : 1);
-	h->tau = (int64_t *)cpt_malloc(sizeof(int64_t) * cap);
-	h->v = h->tau ? (double *)cpt_malloc(sizeof(double) * cap) : NULL;
+	h->tau = (int64_t *)cpt_malloc_array(cap, sizeof(int64_t));
+	h->v = h->tau ? (double *)cpt_malloc_array(cap, sizeof(double)) : NULL;
 	if (!h->v) {
 		snprintf(err, CPT_ERR_LEN, "out of memory decoding the online detector");
 		return 1;
