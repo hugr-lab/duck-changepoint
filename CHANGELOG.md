@@ -2,10 +2,10 @@
 
 ## 0.2.0 (December 2026)
 
-For DuckDB 2.0.0. The `v1.5.x` branch, for DuckDB 1.5.x, does not have the speedups below. No function
-returns different results than before.
+For DuckDB 2.0.0 (this branch) and DuckDB 1.5.x (the `v1.5.x` branch, on the stable C API). Both have the
+speedups and fixes below. No function returns different results than before.
 
-Faster with the `l1` cost, compared with the previous community build for DuckDB 2.0 (a508a30; Apple
+Faster with the `l1` cost. Measured on DuckDB 2.0 against the previous community build (a508a30; Apple
 M5 Pro, median of 3, docs/HISTORY.md):
 
 - `cpt_pelt`: 21–40% (1e6 points, a change every 600: 9.1 → 7.2 s). The candidates of a step are
@@ -23,7 +23,8 @@ New since 0.1.0:
 - Online change detection: `cpt_online_new`, `cpt_online_update` and `cpt_online` (FOCuS0, exact
   Page-CUSUM over every change size, O(log n) per point). The detector state is a BLOB value that can
   live in a table; feeding in any batches gives the same alarms as one backtest. See docs/online.md.
-- A C++ extension for DuckDB 2.0. A running call stops when its query is interrupted (#2).
+- On DuckDB 2.0, a C++ extension: a running call stops when its query is interrupted (#2). The stable C
+  API on 1.5.x cannot do that; there only the work limit bounds a call.
 
 Fixed:
 
