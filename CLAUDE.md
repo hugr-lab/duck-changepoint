@@ -53,7 +53,8 @@ Use `rtk` as a command prefix in this environment (see the user's global instruc
   extension from the build's local repository. A test that skips on `require cpt` means the extension
   was not found, not that it passed.
 - Every C and C++ function stays at CRAP < 10 (`make crap`): small, single-purpose functions; core allocation
-  through `cpt_malloc`/`cpt_calloc`/`cpt_realloc` so fault injection reaches the out-of-memory paths.
+  through `cpt_malloc`/`cpt_calloc`/`cpt_realloc` so fault injection reaches the out-of-memory paths;
+  arrays through `cpt_malloc_array` and friends, whose size products cannot wrap.
 - No mutable global or static state in src/: calls run concurrently on DuckDB's threads
   (`make test_threads`, `test/sql/cpt_threads.test`).
 - New loops must charge `cpt_budget` (see algo.c): the charge is where `cpt_max_evaluations` bounds
