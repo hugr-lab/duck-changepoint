@@ -189,6 +189,41 @@ roughly one false alarm per 10⁵–10⁶ points, and a shift of one standard de
 
 ## Examples
 
+A complete example on real data: the annual flow of the Nile at Aswan, 1871–1970, in 10⁸ m³. The CSV is
+read from the [reference repository](https://github.com/hugr-lab/duck-changepoint-reference).
+
+```sql
+CREATE TABLE nile AS
+FROM 'https://raw.githubusercontent.com/hugr-lab/duck-changepoint-reference/main/test/data/nile.csv';
+
+WITH s AS (
+  SELECT list(year ORDER BY year) AS years,
+         list(flow::DOUBLE ORDER BY year) AS flow,
+         stddev(flow) AS sd
+  FROM nile
+), seg AS (
+  -- 'l2' with a named penalty assumes unit variance, so PELT gets the series divided by its sd
+  SELECT years,
+         unnest(cpt_segment_stats(flow,
+           cpt_pelt(list_transform(flow, lambda x: x / sd), 'l2', 'bic'))) AS s
+  FROM s
+)
+SELECT years[s.start] AS from_year, years[s."end"] AS to_year,
+       s.n AS years, round(s.mean) AS mean_flow
+FROM seg;
+```
+
+```
+┌───────────┬─────────┬───────┬───────────┐
+│ from_year │ to_year │ years │ mean_flow │
+├───────────┼─────────┼───────┼───────────┤
+│ 1871      │ 1898    │ 28    │ 1098.0    │
+│ 1899      │ 1970    │ 72    │ 850.0     │
+└───────────┴─────────┴───────┴───────────┘
+```
+
+The flow drops after 1898, the same change point that R's changepoint finds.
+
 Basic use on a time series table:
 
 ```sql
