@@ -35,8 +35,7 @@ Fixed:
 - `cpt_max_evaluations` now bounds `cpt_binseg` however many segments it makes. Choosing each split
   scans every segment, work that was not counted, so a low penalty on a long series ran far past the
   limit (10⁵ points at penalty 0 finished after 5.8 s without the limit firing); it now stops at the
-  limit (after 1.2 s). On DuckDB
-  2.0 a running Binseg also checks for an interrupt at every split.
+  limit (after 1.2 s). On DuckDB 2.0 a running Binseg also checks for an interrupt at every split.
 - Clearer error when `cpt_crops` gets a NULL `pen_min` or `pen_max`.
 
 Internal:
