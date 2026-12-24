@@ -390,7 +390,9 @@ SET cpt_max_evaluations = 1000000000;   -- default; 0 = no limit
 ```
 
 The unit is one segment cost evaluation. An `l1` evaluation counts log₂ n units and a `normal`
-evaluation counts 2, so the limit means roughly the same time for every cost. At the default, a call
+evaluation counts 2, so the limit means roughly the same time for every cost. Binseg also counts one
+unit per segment for every split it makes (choosing the split scans every segment), so the limit holds
+when a low penalty cuts a long series into very many segments. At the default, a call
 stops after about 2–3 s on a laptop with an error that says why. PELT on 200,000 points with a single
 change would otherwise take about 25 s (l2) or several minutes (l1). The 1e6-point benchmark above uses
 about 3.8 × 10⁸ units. The limit applies to PELT, Binseg, Dynp and to a whole CROPS sweep.
