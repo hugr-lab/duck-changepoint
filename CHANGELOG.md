@@ -35,7 +35,14 @@ Fixed:
 - `cpt_max_evaluations` now bounds `cpt_binseg` however many segments it makes. Choosing each split
   scans every segment, work that was not counted, so a low penalty on a long series ran far past the
   limit (10⁵ points at penalty 0 finished after 5.8 s without the limit firing); it now stops at the
-  limit (after 1.2 s). On DuckDB 2.0 a running Binseg also checks for an interrupt at every split.
+  limit (after 1.2 s). On DuckDB 2.0 a running Binseg also checks for an interrupt at every split. So
+  calls that make tens of thousands of segments reach the default limit sooner: on 10⁵ points, up to
+  about 40,000 change points finish (before, any number did). Raise `cpt_max_evaluations` (0 = no
+  limit) to let a larger one finish.
+- On DuckDB 2.0, a call checked the query that bound it for interrupts, not the query running it, and
+  DuckDB can keep a bound expression longer than that query (an index over a `cpt_*` expression). So
+  interrupting one connection could stop another connection's insert into such a table, and after the
+  first connection was closed the insert read its freed memory. Each call now checks its own query.
 - Clearer error when `cpt_crops` gets a NULL `pen_min` or `pen_max`.
 
 Internal:
