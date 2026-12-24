@@ -74,5 +74,5 @@ docs:
 
     For DuckDB 2.0 a C++ extension with a C11 core. The DuckDB 1.5.x builds come from the v1.5.x
     branch, on the stable C API; there a running call cannot be interrupted, and only the work limit
-    bounds it.
+    bounds it (with cpt_max_evaluations = 0, nothing does).
     Documentation: https://github.com/hugr-lab/duck-changepoint

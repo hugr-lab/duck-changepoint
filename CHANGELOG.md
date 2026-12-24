@@ -24,7 +24,8 @@ New since 0.1.0:
   Page-CUSUM over every change size, O(log n) per point). The detector state is a BLOB value that can
   live in a table; feeding in any batches gives the same alarms as one backtest. See docs/online.md.
 - On DuckDB 2.0, a C++ extension: a running call stops when its query is interrupted (#2). The stable C
-  API on 1.5.x cannot do that; there only the work limit bounds a call.
+  API on 1.5.x cannot do that; there only the work limit (`cpt_max_evaluations`) bounds a call, and with
+  the limit set to 0 nothing does.
 
 Fixed:
 
