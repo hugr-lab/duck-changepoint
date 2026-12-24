@@ -57,8 +57,9 @@ PELT's results bit for bit, so it does not switch.
 
 **What to use instead.**
 
-- `cpt_binseg` is O(n log n) whatever the number of changes (16 ms for l2 and 0.4 s for l1 on 1e6
-  points with 3 changes). It is greedy: each split is the best one given the earlier ones, so it can
+- `cpt_binseg` is O(n log n) for balanced splits, whatever the number of changes (16 ms for l2 and
+  0.4 s for l1 on 1e6 points with 3 changes). Very unbalanced splits, such as one point split off at a
+  time, cost O(n²) (see Binary segmentation below). It is greedy: each split is the best one given the earlier ones, so it can
   miss the optimum when changes are close together or partly cancel. With a known number of changes,
   `cpt_binseg(xs, cost, n_bkps)` is the usual choice.
 - For an optimal answer, cpt_pelt's run time is O(n²) evaluations, bounded by `cpt_max_evaluations`
