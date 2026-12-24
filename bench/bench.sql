@@ -9,7 +9,9 @@
 -- PELT is linear in expectation when the number of change points grows with n (Killick et al. 2012,
 -- Theorem 3.2). Most series therefore use segments of 600 points (n/600 change points). With only
 -- 3 changes PELT can prune little inside the long segments and approaches O(n^2): those series are
--- 1e5 points for PELT, and 1e6 for Binseg, which stays O(n log n). Dynp is O(n_bkps n^2): 1e4 points.
+-- 1e5 points for PELT, and 1e6 for Binseg, which stays O(n log n). Binseg at penalty 0 splits down to
+-- single points, 1e5 splits, which time how it picks the next segment to split. Dynp is O(n_bkps n^2):
+-- 1e4 points.
 --
 -- Means and noise come from sin()-based uniforms (noise via Box-Muller) rather than random()/hash(),
 -- so every DuckDB version generates the same series.
@@ -56,6 +58,10 @@ SELECT len(cpt_pelt(xs, 'l1')) AS n_segments FROM bench_1e5_3;
 SELECT len(cpt_binseg(xs, 'l2')) AS n_segments FROM bench_1e6_3;
 -- bench: l1 Binseg, 1e6, 3 changes
 SELECT len(cpt_binseg(xs, 'l1')) AS n_segments FROM bench_1e6_3;
+-- bench: l2 Binseg, 1e5, penalty 0 (one segment per point)
+SELECT len(cpt_binseg(xs, 'l2', NULL, 0)) AS n_segments FROM bench_1e5;
+-- bench: l1 Binseg, 1e5, penalty 0 (one segment per point)
+SELECT len(cpt_binseg(xs, 'l1', NULL, 0)) AS n_segments FROM bench_1e5;
 -- bench: l2 Dynp, 1e4, 3 change points
 SELECT len(cpt_dynp(xs, 3, 'l2')) AS n_segments FROM bench_1e4;
 -- bench: l1 Dynp, 1e4, 3 change points
