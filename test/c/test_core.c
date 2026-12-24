@@ -475,7 +475,9 @@ static int test_eval_to(void) {
 		make_series(x, n, kind);
 		cpt_cost cost;
 		char err[CPT_ERR_LEN];
-		if (cpt_cost_create(kind, x, n, &cost, err) == 0) {
+		int created = cpt_cost_create(kind, x, n, &cost, err) == 0;
+		CHECK(created, "cost %d n=%lld: create failed: %s", kind, (long long)n, err);
+		if (created) {
 			CHECK(!cost.eval_to || eval_to_matches(&cost, n), "cost %d n=%lld: eval_to differs from eval", kind,
 			      (long long)n);
 			CHECK(!cost.eval_from || eval_from_matches(&cost, n), "cost %d n=%lld: eval_from differs from eval", kind,
@@ -583,7 +585,9 @@ static int test_crops_shared(void) {
 		make_series(x, n, kind);
 		cpt_cost cost;
 		char err[CPT_ERR_LEN];
-		if (cpt_cost_create(kind, x, n, &cost, err) == 0) {
+		int created = cpt_cost_create(kind, x, n, &cost, err) == 0;
+		CHECK(created, "cost %d n=%lld: create failed: %s", kind, (long long)n, err);
+		if (created) {
 			double lo = 0.2 + uniform() * 5, hi = lo * (1 + uniform() * 60);
 			CHECK(crops_matches(&cost, n, lo, hi, 1 + 2 * (iter / 4 % 2)), "cost %d n=%lld [%g, %g]: CROPS differs",
 			      kind, (long long)n, lo, hi);
