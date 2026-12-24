@@ -632,6 +632,38 @@ static int test_crops_shared(void) {
 	return checks;
 }
 
+// The work limit bounds Binseg however many segments form: picking each split scans every segment, and
+// that scan is charged too. Splitting 600 points into 600 segments (a negative penalty) scans at least
+// 1 + 2 + ... + 599 = 179700 segments, far more than its 2 n log n or so cost evaluations. The budget
+// must not change the segmentation.
+static int test_binseg_budget(void) {
+	int64_t n = 600;
+	double x[600];
+	make_series(x, n, CPT_COST_L2);
+	cpt_cost cost;
+	char err[CPT_ERR_LEN];
+	int checks = 0;
+	if (cpt_cost_create(CPT_COST_L2, x, n, &cost, err) == 0) {
+		cpt_budget budget = {0, 0, NULL, NULL};
+		cpt_bkps with, without;
+		CHECK(cpt_binseg(&cost, n, -1, -1.0, 1, &budget, &with, err) == 0, "binseg: %s", err);
+		CHECK(cpt_binseg(&cost, n, -1, -1.0, 1, NULL, &without, err) == 0, "binseg: %s", err);
+		CHECK(with.count == n, "binseg with a negative penalty: %lld segments, wanted %lld", (long long)with.count,
+		      (long long)n);
+		CHECK(budget.n_evals >= n * (n - 1) / 2,
+		      "binseg charged %lld units for %lld splits; the segment scans alone are %lld", (long long)budget.n_evals,
+		      (long long)n - 1, (long long)(n * (n - 1) / 2));
+		CHECK(with.count == without.count &&
+		          memcmp(with.pos, without.pos, sizeof(int64_t) * (size_t)with.count) == 0,
+		      "the budget changed Binseg's segmentation");
+		cpt_bkps_free(&with);
+		cpt_bkps_free(&without);
+		cpt_cost_destroy(&cost);
+		checks += 3;
+	}
+	return checks;
+}
+
 static int test_invalid_arguments(void) {
 	char err[CPT_ERR_LEN];
 	cpt_cost cost;
@@ -1017,6 +1049,7 @@ int main(void) {
 	}
 	checks += test_extreme_arguments();
 	checks += test_budgets();
+	checks += test_binseg_budget();
 	checks += test_interrupts();
 	checks += test_invalid_arguments();
 	checks += test_l1_ranks();
