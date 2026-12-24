@@ -43,6 +43,8 @@ Fixed:
   DuckDB can keep a bound expression longer than that query (an index over a `cpt_*` expression). So
   interrupting one connection could stop another connection's insert into such a table, and after the
   first connection was closed the insert read its freed memory. Each call now checks its own query.
+  DuckDB updates such an index at commit without a query, so those calls no longer see an interrupt;
+  the work limit bounds them.
 - Clearer error when `cpt_crops` gets a NULL `pen_min` or `pen_max`.
 
 Internal:
