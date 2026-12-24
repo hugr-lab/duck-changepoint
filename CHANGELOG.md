@@ -1,24 +1,50 @@
 # Changelog
 
-## Unreleased
+## 0.2.0 (December 2026)
+
+For DuckDB 1.5.x, on the stable C API (this branch; DuckDB 2.0 gets the same release from `main`, as a
+C++ extension). No function returns different results than before.
+
+Faster with the `l1` cost, compared with the previous community build for DuckDB 1.5.x (8f90cb7; DuckDB
+1.5.6, Apple M5 Pro, median of 3, docs/HISTORY.md):
+
+- `cpt_pelt`: 23–42% (1e6 points, a change every 600: 9.2 → 7.1 s). The candidates of a step are
+  evaluated four at a time, interleaving their wavelet-matrix descents.
+- `cpt_binseg`: 55% (1e6 points, 3 changes: 0.69 → 0.31 s), from the same batching and from ranking the
+  values with a radix sort instead of `qsort`.
+- `cpt_dynp`: 22% (1e4 points, 3 change points: 3.5 → 2.7 s).
+- `cpt_crops`: 34% on 1e4 points; CROPS shares evaluations between its two pending PELT runs.
+
+The other costs run at the same speed as before.
+
+New since 0.1.0:
 
 - Online change detection: `cpt_online_new`, `cpt_online_update` and `cpt_online` (FOCuS0, exact
   Page-CUSUM over every change size, O(log n) per point). The detector state is a BLOB value that can
   live in a table; feeding in any batches gives the same alarms as one backtest. See docs/online.md.
-- Code restructured into small, single-purpose functions: every C function now has CRAP < 10
-  (`make crap`, checked in CI; previously 11 functions were at or above 10, the worst at 35).
-- Out-of-memory paths are tested by fault injection in `test_core`, and checked for leaks.
+
+Fixed:
+
+- Array sizes that do not fit in `size_t` fail as out of memory instead of wrapping. On 32-bit targets
+  (wasm) `cpt_dynp` on 65,536 points with 65,535 change points could otherwise allocate a table too
+  short for what it writes. `l1` checks that its whole index fits before allocating.
+- `cpt_max_evaluations` now bounds `cpt_binseg` however many segments it makes. Choosing each split
+  scans every segment, work that was not counted, so a low penalty on a long series ran far past the
+  limit (10⁵ points at penalty 0 finished after 5.5 s without the limit firing); it now stops at the
+  limit (after 1.3 s). On the stable C API a running call cannot be interrupted, so the limit is what
+  bounds it. Calls that make tens of thousands of segments reach the default limit sooner: on 10⁵
+  points, up to about 40,000 change points finish (before, any number did). Raise
+  `cpt_max_evaluations` (0 = no limit) to let a larger one finish.
 - Clearer error when `cpt_crops` gets a NULL `pen_min` or `pen_max`.
-- Ported from `main` (hugr-lab/duck-changepoint#14), with the same core apart from interrupts: faster
-  `l1` cost. The candidates of a PELT step, Binseg's split points and Dynp's segment starts are
-  evaluated four at a time with their wavelet-matrix descents interleaved; the values are ranked with a
-  radix sort instead of `qsort`; CROPS shares evaluations between its two pending PELT runs. On DuckDB
-  2.0, `main` measured PELT 21–40%, Binseg 45%, Dynp 21% and CROPS 34% faster. Results are unchanged.
-- Array sizes that do not fit in `size_t` fail as out of memory instead of wrapping (wasm: `cpt_dynp`
-  on 65,536 points with 65,535 change points could otherwise write past its table). `l1` checks that
-  its whole index fits before allocating.
-- `make test_core` with clang adds `-fsanitize=unsigned-integer-overflow`. `make bench` covers PELT,
-  Binseg, Dynp and CROPS and reports medians of 3.
+
+Internal:
+
+- Every C function has CRAP < 10 (`make crap`, checked in CI).
+- Out-of-memory paths are tested by fault injection in `test_core`, and checked for leaks.
+- `make test_core` with clang adds `-fsanitize=unsigned-integer-overflow`.
+- `make bench` covers PELT, Binseg, Dynp and CROPS and reports medians of 3 (on DuckDB 1.5.6 with
+  `BENCH_PYTHON=configure/venv-compat/bin/python3`); performance changes are recorded in
+  docs/HISTORY.md.
 
 ## 0.1.0 (2026-11-02)
 
