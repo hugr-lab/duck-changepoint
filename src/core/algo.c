@@ -170,6 +170,18 @@ static void pelt_ws_free(pelt_ws *w) {
 #define CPT_ALWAYS_INLINE inline __attribute__((always_inline))
 #endif
 
+static CPT_ALWAYS_INLINE int pelt_ws_complete(const pelt_ws *w) {
+	return w->F && w->prev && w->R && w->dead_from && w->vals;
+}
+
+// F[0] = -beta, the rest INFINITY until computed.
+static CPT_ALWAYS_INLINE void pelt_ws_init_F(pelt_ws *w, int64_t n, double beta) {
+	w->F[0] = -beta;
+	for (int64_t t = 1; t <= n; t++) {
+		w->F[t] = INFINITY;
+	}
+}
+
 static CPT_ALWAYS_INLINE int pelt_ws_alloc(pelt_ws *w, int64_t n, double beta, char *err) {
 	size_t n1 = (size_t)n + 1;
 	w->F = (double *)cpt_malloc_array(n1, sizeof(double));
@@ -178,14 +190,11 @@ static CPT_ALWAYS_INLINE int pelt_ws_alloc(pelt_ws *w, int64_t n, double beta, c
 	w->dead_from = (int64_t *)cpt_malloc_array(n1, sizeof(int64_t));
 	w->vals = (double *)cpt_malloc_array(n1, sizeof(double));
 	w->n_r = 0;
-	if (!w->F || !w->prev || !w->R || !w->dead_from || !w->vals) {
+	if (!pelt_ws_complete(w)) {
 		pelt_ws_free(w);
 		return out_of_memory(err, "the PELT workspace");
 	}
-	w->F[0] = -beta;
-	for (int64_t t = 1; t <= n; t++) {
-		w->F[t] = INFINITY;
-	}
+	pelt_ws_init_F(w, n, beta);
 	return 0;
 }
 
@@ -458,20 +467,29 @@ static int pelt_many_sweep(const cpt_cost *cost, int64_t n, const double *betas,
 	return rc;
 }
 
+// Whether pelt_many runs one shared sweep: two or more runs, a series PELT can split, and a batch form.
+static int pelt_many_shares(const cpt_cost *cost, int64_t n, int k, int64_t m) {
+	return k > 1 && n / 2 >= m && cost->eval_to != NULL;
+}
+
+// One cpt_pelt per penalty, in order, until one fails.
+static int pelt_many_each(const cpt_cost *cost, int64_t n, const double *betas, int k, int64_t min_size,
+                          cpt_budget *budget, cpt_bkps *out, char *err) {
+	int rc = 0;
+	for (int r = 0; rc == 0 && r < k; r++) {
+		rc = cpt_pelt(cost, n, (cpt_penalty) {betas[r], 0}, min_size, budget, &out[r], err);
+	}
+	return rc;
+}
+
 // out[r] = cpt_pelt with the value penalty betas[r], for 1 <= k <= CPT_PELT_SHARED. On failure every out[r]
 // is empty.
 static int pelt_many(const cpt_cost *cost, int64_t n, const double *betas, int k, int64_t min_size,
                      cpt_budget *budget, cpt_bkps *out, char *err) {
 	memset(out, 0, sizeof(cpt_bkps) * (size_t)k);
 	int64_t m = cpt_effective_min_size(cost, min_size);
-	int rc = 0;
-	if (k == 1 || n / 2 < m || !cost->eval_to) {
-		for (int r = 0; rc == 0 && r < k; r++) {
-			rc = cpt_pelt(cost, n, (cpt_penalty) {betas[r], 0}, min_size, budget, &out[r], err);
-		}
-	} else {
-		rc = pelt_many_sweep(cost, n, betas, k, m, budget, out, err);
-	}
+	int rc = pelt_many_shares(cost, n, k, m) ? pelt_many_sweep(cost, n, betas, k, m, budget, out, err)
+	                                         : pelt_many_each(cost, n, betas, k, min_size, budget, out, err);
 	return rc ? bkps_discard(out, k, rc) : 0;
 }
 
@@ -508,17 +526,20 @@ static void binseg_scan_chunk(const cpt_cost *cost, binseg_segment *seg, int64_t
 	}
 }
 
-// The smallest C(a, s) + C(s, b) over the admissible s, the leftmost on ties, with seg->split set to it.
-static double binseg_scan(const cpt_cost *cost, int64_t m, binseg_segment *seg) {
+// binseg_scan through the batch forms, BATCH_CHUNK split points at a time.
+static double binseg_scan_batched(const cpt_cost *cost, int64_t m, binseg_segment *seg) {
 	double best = INFINITY;
 	int64_t last = seg->b - m;
-	if (cost->eval_to && cost->eval_from) {
-		for (int64_t lo = seg->a + m; lo <= last; lo += BATCH_CHUNK) {
-			binseg_scan_chunk(cost, seg, lo, last - lo < BATCH_CHUNK ? last : lo + BATCH_CHUNK - 1, &best);
-		}
-		return best;
+	for (int64_t lo = seg->a + m; lo <= last; lo += BATCH_CHUNK) {
+		binseg_scan_chunk(cost, seg, lo, last - lo < BATCH_CHUNK ? last : lo + BATCH_CHUNK - 1, &best);
 	}
-	for (int64_t s = seg->a + m; s <= last; s++) {
+	return best;
+}
+
+// binseg_scan with one eval() per half.
+static double binseg_scan_each(const cpt_cost *cost, int64_t m, binseg_segment *seg) {
+	double best = INFINITY;
+	for (int64_t s = seg->a + m; s <= seg->b - m; s++) {
 		double v = cost->eval(cost->ctx, seg->a, s) + cost->eval(cost->ctx, s, seg->b);
 		if (v < best) {
 			best = v;
@@ -526,6 +547,11 @@ static double binseg_scan(const cpt_cost *cost, int64_t m, binseg_segment *seg) 
 		}
 	}
 	return best;
+}
+
+// The smallest C(a, s) + C(s, b) over the admissible s, the leftmost on ties, with seg->split set to it.
+static double binseg_scan(const cpt_cost *cost, int64_t m, binseg_segment *seg) {
+	return (cost->eval_to && cost->eval_from) ? binseg_scan_batched(cost, m, seg) : binseg_scan_each(cost, m, seg);
 }
 
 static int binseg_best_split(const cpt_cost *cost, int64_t m, binseg_segment *seg, cpt_budget *budget, char *err) {
@@ -577,6 +603,17 @@ static int binseg_collect(const binseg_segment *segs, int64_t n_segs, cpt_bkps *
 	return 0;
 }
 
+// Split the segment with the largest gain until binseg_done says to stop or nothing can be split.
+static int binseg_grow(const cpt_cost *cost, int64_t m, binseg_segment *segs, int64_t *n_segs, int64_t n_bkps,
+                       double pen, cpt_budget *budget, char *err) {
+	int rc = 0;
+	int64_t best;
+	while (rc == 0 && (best = binseg_pick(segs, *n_segs)) >= 0 && !binseg_done(&segs[best], *n_segs, n_bkps, pen)) {
+		rc = binseg_split(cost, m, segs, n_segs, best, budget, err);
+	}
+	return rc;
+}
+
 int cpt_binseg(const cpt_cost *cost, int64_t n, int64_t n_bkps, double pen, int64_t min_size, cpt_budget *budget,
                cpt_bkps *out, char *err) {
 	out->pos = NULL;
@@ -593,9 +630,8 @@ int cpt_binseg(const cpt_cost *cost, int64_t n, int64_t n_bkps, double pen, int6
 	int64_t n_segs = 1;
 	segs[0] = (binseg_segment) {0, n, -1, -INFINITY};
 	int rc = binseg_best_split(cost, m, &segs[0], budget, err);
-	int64_t best;
-	while (rc == 0 && (best = binseg_pick(segs, n_segs)) >= 0 && !binseg_done(&segs[best], n_segs, n_bkps, pen)) {
-		rc = binseg_split(cost, m, segs, &n_segs, best, budget, err);
+	if (rc == 0) {
+		rc = binseg_grow(cost, m, segs, &n_segs, n_bkps, pen, budget, err);
 	}
 	if (rc == 0) {
 		rc = binseg_collect(segs, n_segs, out, err);
@@ -731,6 +767,17 @@ static int dynp_backtrack(const dynp_ws *w, int64_t n, int64_t n_seg, cpt_bkps *
 	return 0;
 }
 
+// Every row of the table: one segment, then k + 1 segments for k = 1 .. n_seg - 1.
+static int dynp_rows(dynp_ws *w, const cpt_cost *cost, int64_t n, int64_t n_seg, int64_t m, cpt_budget *budget,
+                     char *err) {
+	dynp_first_row(w, cost, n, m);
+	int rc = budget_charge(budget, cost, n, err);
+	for (int64_t k = 1; k < n_seg && rc == 0; k++) {
+		rc = dynp_row(w, cost, n, n_seg, k, m, budget, err);
+	}
+	return rc;
+}
+
 int cpt_dynp(const cpt_cost *cost, int64_t n, int64_t n_bkps, int64_t min_size, cpt_budget *budget,
              cpt_bkps *out, char *err) {
 	out->pos = NULL;
@@ -747,11 +794,7 @@ int cpt_dynp(const cpt_cost *cost, int64_t n, int64_t n_bkps, int64_t min_size, 
 	if (dynp_ws_alloc(&w, n, n_seg, err)) {
 		return 1;
 	}
-	dynp_first_row(&w, cost, n, m);
-	int rc = budget_charge(budget, cost, n, err);
-	for (int64_t k = 1; k < n_seg && rc == 0; k++) {
-		rc = dynp_row(&w, cost, n, n_seg, k, m, budget, err);
-	}
+	int rc = dynp_rows(&w, cost, n, n_seg, m, budget, err);
 	if (rc == 0) {
 		rc = dynp_backtrack(&w, n, n_seg, out, err);
 	}
@@ -856,6 +899,31 @@ static crops_interval crops_pending(double b0, double b1, int64_t i0, int64_t i1
 	return iv;
 }
 
+// Whether interval iv still needs its PELT run.
+static int crops_needs_run(const crops_set *set, const crops_interval *iv, double *b_int) {
+	return !iv->ready && crops_beta(set, iv, b_int);
+}
+
+// The intervals the search pops next that need a run, from the top of the stack, at most CPT_PELT_SHARED:
+// their stack positions in which[] and penalties in betas[]. Returns how many.
+static int crops_next_runs(const crops_set *set, const crops_stack *st, double *betas, int64_t *which) {
+	int k = 0;
+	for (int64_t i = st->count - 1; i >= 0 && k < CPT_PELT_SHARED; i--) {
+		if (crops_needs_run(set, &st->items[i], &betas[k])) {
+			which[k++] = i;
+		}
+	}
+	return k;
+}
+
+// Hand out[r] to the interval at stack position which[r].
+static void crops_store(crops_stack *st, const int64_t *which, const cpt_bkps *out, int k) {
+	for (int r = 0; r < k; r++) {
+		st->items[which[r]].result = out[r];
+		st->items[which[r]].ready = 1;
+	}
+}
+
 // The PELT runs of the intervals the search pops next (from the top of the stack, up to CPT_PELT_SHARED
 // that need one), through pelt_many. Every interval on the stack is popped eventually, so no run is
 // wasted, and the search then uses these results in its own order.
@@ -863,17 +931,11 @@ static int crops_prefetch(const cpt_cost *cost, int64_t n, int64_t min_size, cpt
                           const crops_set *set, crops_stack *st, char *err) {
 	double betas[CPT_PELT_SHARED];
 	int64_t which[CPT_PELT_SHARED];
-	int k = 0;
-	for (int64_t i = st->count - 1; i >= 0 && k < CPT_PELT_SHARED; i--) {
-		if (!st->items[i].ready && crops_beta(set, &st->items[i], &betas[k])) {
-			which[k++] = i;
-		}
-	}
+	int k = crops_next_runs(set, st, betas, which);
 	cpt_bkps out[CPT_PELT_SHARED];
 	int rc = pelt_many(cost, n, betas, k, min_size, budget, out, err);
-	for (int r = 0; rc == 0 && r < k; r++) {
-		st->items[which[r]].result = out[r];
-		st->items[which[r]].ready = 1;
+	if (rc == 0) {
+		crops_store(st, which, out, k);
 	}
 	return rc;
 }
@@ -916,6 +978,23 @@ static void crops_stack_free(crops_stack *st) {
 	free(st->items);
 }
 
+// Pop and process intervals until the stack is empty, running ahead whenever the top one needs a result.
+static int crops_drain(const cpt_cost *cost, int64_t n, int64_t min_size, cpt_budget *budget, crops_set *set,
+                       crops_stack *st, char *err) {
+	int rc = 0;
+	while (rc == 0 && st->count > 0) {
+		double b_int;
+		if (crops_needs_run(set, &st->items[st->count - 1], &b_int)) {
+			rc = crops_prefetch(cost, n, min_size, budget, set, st, err);
+		}
+		if (rc == 0) {
+			crops_interval iv = st->items[--st->count];
+			rc = crops_step(cost, set, st, iv, err);
+		}
+	}
+	return rc;
+}
+
 static int crops_search(const cpt_cost *cost, int64_t n, double pen_min, double pen_max, int64_t min_size,
                         cpt_budget *budget, crops_set *set, char *err) {
 	int64_t idx[2];
@@ -925,16 +1004,8 @@ static int crops_search(const cpt_cost *cost, int64_t n, double pen_min, double 
 	}
 	crops_stack st = {NULL, 0, 0};
 	rc = stack_push(&st, crops_pending(pen_min, pen_max, idx[0], idx[1]), err);
-	while (rc == 0 && st.count > 0) {
-		double b_int;
-		crops_interval *top = &st.items[st.count - 1];
-		if (!top->ready && crops_beta(set, top, &b_int)) {
-			rc = crops_prefetch(cost, n, min_size, budget, set, &st, err);
-		}
-		if (rc == 0) {
-			crops_interval iv = st.items[--st.count];
-			rc = crops_step(cost, set, &st, iv, err);
-		}
+	if (rc == 0) {
+		rc = crops_drain(cost, n, min_size, budget, set, &st, err);
 	}
 	crops_stack_free(&st);
 	return rc;

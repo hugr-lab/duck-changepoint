@@ -72,19 +72,30 @@ static size_t at_least_one(int64_t n) {
 }
 
 // Everything the index keeps. On failure the context holds whatever was allocated, for l1_free.
-static int alloc_index(l1_ctx *c, char *err) {
-	size_t n1 = (size_t)c->n + 1;
+// The arrays outside the levels; whether all were allocated.
+static int alloc_tables(l1_ctx *c, size_t n1) {
 	c->sorted = (double *)cpt_malloc_array(at_least_one(c->n), sizeof(double));
 	c->total = (double *)cpt_malloc_array(n1, sizeof(double));
 	c->rank0 = (uint32_t **)cpt_calloc((size_t)c->levels, sizeof(uint32_t *));
 	c->psum = (double **)cpt_calloc((size_t)c->levels + 1, sizeof(double *));
 	c->zeros = (uint32_t *)cpt_calloc((size_t)c->levels, sizeof(uint32_t));
-	int ok = c->sorted && c->total && c->rank0 && c->psum && c->zeros;
+	return c->sorted && c->total && c->rank0 && c->psum && c->zeros;
+}
+
+// Each level's rank0 and psum, in order until one fails; whether all were allocated.
+static int alloc_levels(l1_ctx *c, size_t n1) {
+	int ok = 1;
 	for (int l = 0; ok && l < c->levels; l++) {
 		c->rank0[l] = (uint32_t *)cpt_malloc_array(n1, sizeof(uint32_t));
 		c->psum[l + 1] = (double *)cpt_malloc_array(n1, sizeof(double));
 		ok = c->rank0[l] && c->psum[l + 1];
 	}
+	return ok;
+}
+
+static int alloc_index(l1_ctx *c, char *err) {
+	size_t n1 = (size_t)c->n + 1;
+	int ok = alloc_tables(c, n1) && alloc_levels(c, n1);
 	if (!ok) {
 		snprintf(err, CPT_ERR_LEN, "out of memory building l1 index for n = %lld", (long long)c->n);
 	}
@@ -231,6 +242,16 @@ static void build_level(l1_ctx *c, int l, const uint32_t *cur, uint32_t *next) {
 	}
 }
 
+// Every level in turn; cur holds the ranks on entry, and the two buffers swap after each level.
+static void build_all_levels(l1_ctx *c, uint32_t *cur, uint32_t *next) {
+	for (int l = 0; l < c->levels; l++) {
+		build_level(c, l, cur, next);
+		uint32_t *tmp = cur;
+		cur = next;
+		next = tmp;
+	}
+}
+
 static int build_levels(l1_ctx *c, const double *x, char *err) {
 	uint32_t *cur = (uint32_t *)cpt_malloc_array(at_least_one(c->n), sizeof(uint32_t));
 	uint32_t *next = (uint32_t *)cpt_malloc_array(at_least_one(c->n), sizeof(uint32_t));
@@ -238,11 +259,8 @@ static int build_levels(l1_ctx *c, const double *x, char *err) {
 	if (!cur || !next) {
 		snprintf(err, CPT_ERR_LEN, "out of memory building l1 index for n = %lld", (long long)c->n);
 	}
-	for (int l = 0; rc == 0 && l < c->levels; l++) {
-		build_level(c, l, cur, next);
-		uint32_t *tmp = cur;
-		cur = next;
-		next = tmp;
+	if (rc == 0) {
+		build_all_levels(c, cur, next);
 	}
 	free(cur);
 	free(next);
