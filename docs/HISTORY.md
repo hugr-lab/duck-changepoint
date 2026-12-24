@@ -9,6 +9,24 @@ of 3 (one series per query) before and after, on the same machine, and the setup
 
 Timings on a shared laptop vary by a few percent between runs; differences below about 5% are noise.
 
+## 2026-12-24: cpt_fpop, functional pruning for l2 and poisson
+
+A new function, not a change to an existing one: `cpt_pelt` and every other row are unchanged. FPOP
+returns PELT's segmentation (min_size 1) with PELT's cost evaluations, and prunes inside long segments
+(docs/algorithms.md). Four bench rows, against the l2 PELT rows of the same run (load average 4–7):
+
+| case | l2 PELT | l2 FPOP |
+|---|---|---|
+| 1e5, segments of 600 | 0.078 s | 0.007 s |
+| 1e6, segments of 600 | 0.788 s | 0.066 s |
+| 1e5, 3 changes | 3.315 s | 0.008 s |
+| 1e6, 3 changes | (O(n²), minutes) | 0.094 s |
+
+Core only, quiet machine: poisson 1e5 with 3 changes 5.09 s (PELT) against 0.10 s, with a change every
+600 points 0.32 s against 0.10 s. A first version kept one interval per candidate (the intersection of
+its level sets) instead of pieces; it kept about 30 times more candidates (l2 1e5, 3 changes: 0.13 s)
+and was slower than PELT for poisson with frequent changes.
+
 ## 2026-12-20: CROPS shares cost evaluations between its two pending PELT runs (l1)
 
 Before: 7f464ff (#14's branch). After: the commit that adds this entry.

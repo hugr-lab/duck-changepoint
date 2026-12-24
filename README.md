@@ -74,6 +74,7 @@ number of trailing arguments. Passing `NULL` for an optional argument means "use
 | Function | Overloads | Returns |
 |---|---|---|
 | `cpt_pelt` | `(series)`<br>`(series, cost)`<br>`(series, cost, penalty DOUBLE)`<br>`(series, cost, penalty DOUBLE, min_size)`<br>`(series, cost, penalty_name VARCHAR)`<br>`(series, cost, penalty_name VARCHAR, min_size)` | `INTEGER[]` |
+| `cpt_fpop` | `(series)`<br>`(series, cost)`<br>`(series, cost, penalty DOUBLE)`<br>`(series, cost, penalty_name VARCHAR)` | `INTEGER[]` |
 | `cpt_binseg` | `(series)`<br>`(series, cost)`<br>`(series, cost, n_bkps)`<br>`(series, cost, n_bkps, penalty)`<br>`(series, cost, n_bkps, penalty, min_size)` | `INTEGER[]` |
 | `cpt_dynp` | `(series, n_bkps)`<br>`(series, n_bkps, cost)`<br>`(series, n_bkps, cost, min_size)` | `INTEGER[]` |
 | `cpt_crops` | `(series, cost, pen_min, pen_max)`<br>`(series, cost, pen_min, pen_max, min_size)` | `STRUCT(penalty DOUBLE, n_bkps INTEGER, bkps INTEGER[])[]` |
@@ -88,6 +89,14 @@ Defaults: `cost = 'l2'`, `penalty = NULL` (BIC), `min_size = 1`.
 **`cpt_pelt`**: the exact minimiser of *Σ segment cost + β · (number of change points)*, found with
 PELT (Killick, Fearnhead & Eckley 2012). `penalty` is a number β ≥ 0, or one of `'bic'`, `'mbic'` or
 `'aic'` (case-insensitive). `NULL` means BIC.
+
+**`cpt_fpop`**: the same segmentation as `cpt_pelt` with `min_size = 1`, found with functional pruning
+(FPOP, Maidstone, Hocking, Rigaill & Fearnhead 2017). It costs the same evaluations as PELT and prunes
+far more candidates inside long segments, so it stays fast where PELT approaches O(n²): 0.008 s against
+3.3 s for l2 on 1e5 points with 3 changes, in the same run. Costs `'l2'` and `'poisson'` only, penalties `'bic'`,
+`'aic'` or a number (`'mbic'` charges segment lengths, which functional pruning cannot use), and no
+`min_size`. At penalty 0 a constant run can be split anywhere at no cost; then FPOP may return
+another of the equally optimal segmentations.
 
 **`cpt_binseg`**: greedy binary segmentation. Pass `n_bkps` to stop after that many splits, or
 `penalty` to stop once the best split gains no more than the penalty. Passing both is an error.
@@ -403,12 +412,19 @@ previous commit; [docs/HISTORY.md](docs/HISTORY.md) keeps every change.
 | l1 PELT, 1e5, segments of 600 | 0.509 s | 0.506 s | 152 |
 | l1 PELT, 1e6, segments of 600 | 7.100 s | 7.072 s | 1516 |
 | l1 PELT, 1e5, 3 changes | 5.108 s | 5.129 s | 4 |
+| l2 FPOP, 1e5, segments of 600 ² | – | 0.007 s | 152 |
+| l2 FPOP, 1e6, segments of 600 ² | – | 0.066 s | 1516 |
+| l2 FPOP, 1e5, 3 changes ² | – | 0.008 s | 4 |
+| l2 FPOP, 1e6, 3 changes ² | – | 0.094 s | 4 |
 | l2 Binseg, 1e6, 3 changes | 0.016 s | 0.016 s | 4 |
 | l1 Binseg, 1e6, 3 changes | 0.347 s | 0.343 s | 4 |
 | l2 Dynp, 1e4, 3 change points | 0.195 s | 0.196 s | 4 |
 | l1 Dynp, 1e4, 3 change points | 2.561 s | 2.555 s | 4 |
 | l2 CROPS, 1e5, segments of 600, β from 2 ln n to 20 ln n | 1.150 s | 1.161 s | 6 segmentations |
 | l1 CROPS, 1e4, segments of 600, β from 2 ln n to 20 ln n | 0.259 s | 0.247 s | 5 segmentations |
+
+² `cpt_fpop` is new, measured in a later run (load average 4–7) in which the l2 PELT rows took 0.078 s,
+0.788 s and 3.3 s.
 
 Peak memory for one series of 1e6 points is about 55 MB with l2 and 285 MB with l1, whose wavelet
 matrix keeps ⌈log₂ n⌉ levels of 12 bytes per point.
@@ -419,7 +435,8 @@ approaches O(n²). Binary segmentation stays O(n log n) in that case: on 1e5 poi
 takes 2 ms, against about 2 s for l2 PELT and 5 s for l1 PELT, where each evaluation costs O(log n)
 (the rows with 3 changes above). PELT's pruning cannot remove the candidates inside a long segment
 without changing its results; [docs/algorithms.md](docs/algorithms.md#long-series-with-few-change-points)
-explains why, what was measured, and when Binseg is the better choice. `cpt_dynp` is O(n_bkps · n²) and meant for series up to roughly 1e4
+explains why, what was measured, and when Binseg is the better choice. For l2 and poisson,
+`cpt_fpop` gives PELT's segmentation without that cost (above). `cpt_dynp` is O(n_bkps · n²) and meant for series up to roughly 1e4
 points.
 
 ## Limits and cancellation
