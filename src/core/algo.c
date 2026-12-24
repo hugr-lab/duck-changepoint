@@ -364,16 +364,11 @@ static int64_t pelt_union(const pelt_ws *runs, int k, pelt_shared *sh, int64_t t
 	return u;
 }
 
+// Through eval_to: pelt_many shares a sweep only for costs with a batch form.
 static void pelt_union_eval(const cpt_cost *cost, pelt_shared *sh, int64_t u, int64_t t) {
-	if (cost->eval_to) {
-		cost->eval_to(cost->ctx, sh->uni, u, t, sh->buf);
-		for (int64_t i = 0; i < u; i++) {
-			sh->cval[sh->uni[i]] = sh->buf[i];
-		}
-	} else {
-		for (int64_t i = 0; i < u; i++) {
-			sh->cval[sh->uni[i]] = cost->eval(cost->ctx, sh->uni[i], t);
-		}
+	cost->eval_to(cost->ctx, sh->uni, u, t, sh->buf);
+	for (int64_t i = 0; i < u; i++) {
+		sh->cval[sh->uni[i]] = sh->buf[i];
 	}
 }
 
