@@ -88,7 +88,8 @@ To add a cost:
   query would be another connection's, or freed. The C API gives a callback no access to its query, and
   a C API init callback makes DuckDB refuse the expression where there is none (`CREATE INDEX`), so
   `src/cpp/cpt_query.cpp` wraps each callback in C++. The wrapper takes the `ClientContext` from the
-  `ExpressionState` (none while an index is built: then only the work limit applies) and hands it to the C
+  `ExpressionState` (none while DuckDB updates an index over a `cpt_*` expression, at commit: then only the
+  work limit applies, the one in effect when the index's expression was bound) and hands it to the C
   code through a `thread_local` for exactly that call. The algorithms count weighted
   cost evaluations in a `cpt_budget` and charge it once per outer step. The charge returns
   `CPT_BUDGET_EXCEEDED` when the limit is passed and `CPT_INTERRUPTED` when the query has been

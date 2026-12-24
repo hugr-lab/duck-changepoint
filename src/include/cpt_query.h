@@ -12,7 +12,8 @@
 // to its set.
 void cpt_wrap_running_query(duckdb_scalar_function function);
 
-// The query of the call running on this thread, or NULL when it runs without one (building an index).
+// The query of the call running on this thread, or NULL when it runs without one: DuckDB updates an index
+// over a cpt_* expression (insert, update and delete at commit, uniqueness checks) without a query.
 void *cpt_running_query(void);
 
 // Whether the query has been interrupted: cpt_budget.interrupted, with the query as interrupt_ctx. NULL

@@ -28,7 +28,7 @@
 | `cpt_online.test` | online detector: backtest, chained updates (including one point at a time) equal the backtest, a state table, given baseline, NULLs and errors, work limit |
 | `cpt_limits.test` | `cpt_max_evaluations`: default, error messages per function, l1 weighting, 0 = no limit, RESET |
 | `cpt_threads.test` | 1,000,000 series in 9 row groups: every function and cost on 8 threads gives the same result as on 1 thread |
-| `cpt_index.test` | an index over a `cpt_*` expression: built over existing rows (no query context), maintained by inserts, used by a lookup |
+| `cpt_index.test` | an index over a `cpt_*` expression: built over existing rows, maintained by inserts (no query context) |
 | `cpt_talk_examples.test` | the examples in docs/examples-from-talks.md (FOCuS Figure 1, detection delay, Hunter-style benchmark and latency) |
 
 The synthetic series are generated in SQL right after `SELECT setseed(0.42)`. They are smaller than

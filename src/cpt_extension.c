@@ -22,7 +22,8 @@ bool cpt_register_settings(duckdb_connection connection) {
 	duckdb_destroy_value(&def);
 	duckdb_config_option_set_description(
 	    option, "Maximum work per cpt_* call on one series, in segment cost evaluations (an l1 evaluation "
-	            "counts log2(n)); 0 = no limit. A running call also stops when the query is interrupted.");
+	            "counts log2(n)); 0 = no limit. A running call also stops when the query is interrupted, "
+	            "except when DuckDB runs it to update an index.");
 	bool ok = duckdb_register_config_option(connection, option) == DuckDBSuccess;
 	duckdb_destroy_config_option(&option);
 	return ok;
@@ -67,8 +68,9 @@ static void BindBudget(duckdb_bind_info info) {
 	duckdb_scalar_function_set_bind_data_copy(info, copy_bind_data);
 }
 
-// The work limit from the bind, and the query this call runs in (NULL without one, as when an index over a
-// cpt_* expression is built: then only the work limit bounds the call).
+// The work limit from the bind, and the query this call runs in (NULL without one, as when DuckDB updates an
+// index over a cpt_* expression: then only the work limit bounds the call). Call it inside a cpt_* call, on
+// its thread: the query comes from the wrapper around that call (cpt_running_query).
 cpt_budget cpt_function_budget(duckdb_function_info info) {
 	cpt_budget budget = {CPT_MAX_EVALUATIONS_DEFAULT, 0, cpt_query_interrupted, cpt_running_query()};
 	bind_data *data = (bind_data *)duckdb_scalar_function_get_bind_data(info);

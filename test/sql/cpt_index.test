@@ -1,6 +1,6 @@
 # name: test/sql/cpt_index.test
-# description: an index over a cpt_* expression: built over existing rows (DuckDB runs the expression
-#   without a query then), maintained by inserts, and used by a lookup. Each call checks the query it runs
+# description: an index over a cpt_* expression: built over existing rows, and maintained by inserts
+#   (DuckDB runs the expression without a query then, at commit). Each call checks the query it runs
 #   in for interrupts, not the one that bound the index (test/python/check_query_context.py has the
 #   two-connection cases).
 # group: [cpt]
