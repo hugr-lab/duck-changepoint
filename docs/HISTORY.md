@@ -13,6 +13,18 @@ On the `v1.5.x` branch: the entries below were measured on `main`, built for Duc
 the same core since the port of hugr-lab/duck-changepoint#14 (everything but the interrupt hook, which
 the stable C API cannot provide). Commit hashes and PR numbers in the entries refer to `main`.
 
+## 2026-12-24: cpt_fpop, functional pruning for l2 and poisson (port of main's cpt_fpop)
+
+A new function; every existing row is unchanged. DuckDB 1.5.6, `make bench`, median of 3, against the l2
+PELT rows of the same run (load average 4–7):
+
+| case | l2 PELT | l2 FPOP |
+|---|---|---|
+| 1e5, segments of 600 | 0.078 s | 0.010 s |
+| 1e6, segments of 600 | 0.786 s | 0.091 s |
+| 1e5, 3 changes | 2.209 s | 0.012 s |
+| 1e6, 3 changes | (O(n²), minutes) | 0.119 s |
+
 ## 2026-12-21: v1.5.x gets main's l1 speedups (port of #14)
 
 Before: 8f90cb7 (`v1.5.x`). After: the commit that adds this entry. DuckDB 1.5.6, `make bench`, median

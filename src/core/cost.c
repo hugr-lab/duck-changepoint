@@ -80,6 +80,18 @@ static double l2_eval(void *ctx, int64_t a, int64_t b) {
 	return prefix_ss((const prefix_ctx *)ctx, a, b);
 }
 
+// C_mu(a, b) - C(a, b) = len (mu - mean)^2, in the centred units of the prefix sums. The bounds are
+// widened by a few ulps of mean and radius, so that rounding never narrows the set.
+static void l2_level_set(void *ctx, int64_t a, int64_t b, double slack, double *lo, double *hi) {
+	const prefix_ctx *c = (const prefix_ctx *)ctx;
+	double len = (double)(b - a);
+	double mean = (c->s1[b] - c->s1[a]) / len;
+	double r = sqrt(slack / len);
+	double widen = 1e-12 * (fabs(mean) + r);
+	*lo = mean - r - widen;
+	*hi = mean + r + widen;
+}
+
 //===--------------------------------------------------------------------===//
 // normal: changing mean and variance, len * ln(sigma_hat^2) (MLE variance)
 //===--------------------------------------------------------------------===//
@@ -130,6 +142,58 @@ static double poisson_eval(void *ctx, int64_t a, int64_t b) {
 	return -2.0 * (s * log(s / (double)(b - a)) - s);
 }
 
+// With u = lambda / mean, C_lambda(a, b) - C(a, b) = 2 S (u - 1 - ln u). The two roots of
+// u - 1 - ln u = c by Newton's method, which from these starts approaches each root from outside the set
+// (g is convex), so every iterate bounds the set from outside. A start that underflows gives 0.
+#define POISSON_NEWTON_STEPS 200
+
+static double poisson_g(double u) {
+	return u - 1 - log(u);
+}
+
+// g(1 - v) = v^2/2 + v^3/3 + ... >= c for v = sqrt(2 c) < 1, else exp(-(1 + c)), where g - c = u > 0.
+static double poisson_root_below(double c) {
+	double v = sqrt(2 * c);
+	double u = v < 1 ? 1 - v : exp(-(1 + c));
+	for (int i = 0; i < POISSON_NEWTON_STEPS && u > 0; i++) {
+		double next = u - (poisson_g(u) - c) / (1 - 1 / u);
+		if (!(next > u)) {
+			break;
+		}
+		u = next;
+	}
+	return u;
+}
+
+// Near 1 + sqrt(2 c) + c when g is at least c there, else 2 c + 2, where g - c = c + 1 - ln(2 c + 2) > 0.
+static double poisson_root_above(double c) {
+	double u = 1 + sqrt(2 * c) + c;
+	u = poisson_g(u) >= c ? u : 2 * c + 2;
+	for (int i = 0; i < POISSON_NEWTON_STEPS; i++) {
+		double next = u - (poisson_g(u) - c) / (1 - 1 / u);
+		if (!(next < u)) {
+			break;
+		}
+		u = next;
+	}
+	return u;
+}
+
+// For S = 0 the cost is 2 len lambda, minimal (0) at lambda = 0.
+static void poisson_level_set(void *ctx, int64_t a, int64_t b, double slack, double *lo, double *hi) {
+	const prefix_ctx *c = (const prefix_ctx *)ctx;
+	double s = c->s1[b] - c->s1[a];
+	double len = (double)(b - a);
+	if (s <= 0) {
+		*lo = 0;
+		*hi = slack / (2 * len) * (1 + 1e-12);
+		return;
+	}
+	double mean = s / len;
+	*lo = mean * poisson_root_below(slack / (2 * s)) * (1 - 1e-12);
+	*hi = mean * poisson_root_above(slack / (2 * s)) * (1 + 1e-12);
+}
+
 //===--------------------------------------------------------------------===//
 // Factory: one descriptor per cost
 //===--------------------------------------------------------------------===//
@@ -141,6 +205,7 @@ typedef struct {
 	double (*eval)(void *ctx, int64_t a, int64_t b);
 	void (*eval_to)(void *ctx, const int64_t *a, int64_t count, int64_t b, double *out); // NULL: none
 	void (*eval_from)(void *ctx, int64_t a, const int64_t *b, int64_t count, double *out);
+	void (*level_set)(void *ctx, int64_t a, int64_t b, double slack, double *lo, double *hi); // NULL: none
 	void (*free)(void *ctx);
 	int n_params;
 	int64_t min_len;
@@ -151,12 +216,13 @@ typedef struct {
 // splitting a segment cannot raise the cost, C(a,s) + C(s,b) <= C(a,b) (Killick, Fearnhead & Eckley
 // 2012, Theorem 3.1). For l1 each half picks its own median.
 static const cost_spec COST_SPECS[] = {
-    [CPT_COST_L2] = {"l2", prefix_alloc, l2_init, l2_eval, NULL, NULL, prefix_free, 1, 1, 1},
+    [CPT_COST_L2] = {"l2", prefix_alloc, l2_init, l2_eval, NULL, NULL, l2_level_set, prefix_free, 1, 1, 1},
     // sigma_hat^2 of one point is 0, and log() makes an evaluation about twice as expensive as l2
-    [CPT_COST_NORMAL] = {"normal", prefix_alloc, normal_init, normal_eval, NULL, NULL, prefix_free, 2, 2, 2},
-    [CPT_COST_POISSON] = {"poisson", prefix_alloc, poisson_init, poisson_eval, NULL, NULL, prefix_free, 1, 1, 1},
+    [CPT_COST_NORMAL] = {"normal", prefix_alloc, normal_init, normal_eval, NULL, NULL, NULL, prefix_free, 2, 2, 2},
+    [CPT_COST_POISSON] = {"poisson", prefix_alloc, poisson_init, poisson_eval, NULL, NULL, poisson_level_set,
+	                    prefix_free, 1, 1, 1},
     [CPT_COST_L1] = {"l1", cpt_cost_l1_alloc, cpt_cost_l1_init, cpt_cost_l1_eval, cpt_cost_l1_eval_to,
-	                 cpt_cost_l1_eval_from, cpt_cost_l1_free, 1, 1, 0},
+	                 cpt_cost_l1_eval_from, NULL, cpt_cost_l1_free, 1, 1, 0},
 };
 
 #define N_COSTS ((int)(sizeof(COST_SPECS) / sizeof(COST_SPECS[0])))
@@ -181,6 +247,7 @@ static cpt_cost cost_from_spec(const cost_spec *spec, int64_t n) {
 	cost.eval = spec->eval;
 	cost.eval_to = spec->eval_to;
 	cost.eval_from = spec->eval_from;
+	cost.level_set = spec->level_set;
 	cost.n_params = spec->n_params;
 	cost.K = 0;
 	cost.min_len = spec->min_len;

@@ -72,14 +72,17 @@ cpt_budget cpt_function_budget(duckdb_function_info info) {
 
 // What to try instead when a function hits the work limit.
 // A string literal, not a const variable: MSVC (C2099) only accepts constant expressions here.
-#define CPT_PELT_HINT " PELT approaches O(n^2) on long series with few change points; cpt_binseg is O(n log n)."
+#define CPT_PELT_HINT                                                                                          \
+	" PELT approaches O(n^2) on long series with few change points; cpt_fpop (l2, poisson) gives the same "      \
+	"result faster, and cpt_binseg is O(n log n)."
+#define CPT_CROPS_HINT " PELT approaches O(n^2) on long series with few change points; cpt_binseg is O(n log n)."
 
 static const char *budget_hint(const char *function) {
 	static const struct {
 		const char *function;
 		const char *hint;
 	} HINTS[] = {{"cpt_pelt", CPT_PELT_HINT},
-	             {"cpt_crops", CPT_PELT_HINT},
+	             {"cpt_crops", CPT_CROPS_HINT},
 	             {"cpt_dynp", " cpt_dynp is O(n_bkps * n^2); cpt_pelt or cpt_binseg scale better."}};
 	for (size_t i = 0; i < sizeof(HINTS) / sizeof(HINTS[0]); i++) {
 		if (strcmp(function, HINTS[i].function) == 0) {
@@ -124,7 +127,7 @@ bool cpt_add_overload(duckdb_scalar_function_set set, const char *name, duckdb_l
 }
 
 static bool (*const REGISTRATIONS[])(duckdb_connection) = {
-    cpt_register_settings, cpt_register_pelt,  cpt_register_binseg,
+    cpt_register_settings, cpt_register_pelt,  cpt_register_fpop,          cpt_register_binseg,
     cpt_register_dynp,     cpt_register_crops, cpt_register_segment_stats, cpt_register_online,
 };
 

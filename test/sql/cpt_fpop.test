@@ -1,0 +1,93 @@
+# name: test/sql/cpt_fpop.test
+# description: FPOP returns cpt_pelt's segmentation (min_size 1) for l2 and poisson, and rejects the rest
+# group: [cpt]
+
+require cpt
+
+# --- the same mean series as cpt_pelt.test: 4 segments of 250, means 0 / 5 / -3 / 2, sigma 1 ----
+
+statement ok
+SELECT setseed(0.42);
+
+statement ok
+CREATE TABLE mean4 AS
+SELECT list((CASE WHEN i < 250 THEN 0 WHEN i < 500 THEN 5 WHEN i < 750 THEN -3 ELSE 2 END)
+            + sqrt(-2 * ln(random())) * cos(2 * pi() * random()) ORDER BY i) AS xs
+FROM range(1000) t(i);
+
+query III
+SELECT cpt_fpop(xs), cpt_fpop(xs, 'l2', 'bic'), cpt_fpop(xs, 'l2', 2 * ln(1000)) FROM mean4
+----
+[250, 500, 750, 1000]	[250, 500, 750, 1000]	[250, 500, 750, 1000]
+
+# NULL penalty means BIC, as for cpt_pelt
+query I
+SELECT cpt_fpop(xs, 'l2', NULL) = cpt_pelt(xs, 'l2', NULL) FROM mean4
+----
+true
+
+# --- worked by hand: [0,0,0,0,9,9,9,9] ----------------------------------------------------
+# One segment costs sum (x - 4.5)^2 = 8 * 4.5^2 = 162; split at 4 it costs 0 plus one more penalty.
+# So the split wins for any penalty below 162 and loses above it.
+
+query III
+SELECT cpt_fpop([0, 0, 0, 0, 9, 9, 9, 9], 'l2', 1.0), cpt_fpop([0, 0, 0, 0, 9, 9, 9, 9], 'l2', 161.0),
+       cpt_fpop([0, 0, 0, 0, 9, 9, 9, 9], 'l2', 163.0)
+----
+[4, 8]	[4, 8]	[8]
+
+# poisson on [1,1,1,1,9,9,9,9]: one segment costs -2 (40 ln 5 - 40) = 80 - 80 ln 5 = -48.755; the two
+# halves cost -2 (4 ln 1 - 4) + -2 (36 ln 9 - 36) = 8 + 72 - 72 ln 9 = -78.200. The split gains 29.445.
+query II
+SELECT cpt_fpop([1, 1, 1, 1, 9, 9, 9, 9], 'poisson', 29.0), cpt_fpop([1, 1, 1, 1, 9, 9, 9, 9], 'poisson', 30.0)
+----
+[4, 8]	[8]
+
+# --- equal to cpt_pelt on many series: l2 and poisson, penalties from 0.5 to 50 ---------------
+
+statement ok
+SELECT setseed(0.17);
+
+statement ok
+CREATE TABLE many AS
+SELECT s, list(floor((CASE WHEN i % (37 + s) < 15 THEN 2 ELSE 7 END) * random() * 2) ORDER BY i) AS xs
+FROM range(40) a(s), range(400) b(i) GROUP BY s;
+
+query II
+SELECT count(*) FILTER (WHERE cpt_fpop(xs, 'l2', p) <> cpt_pelt(xs, 'l2', p)),
+       count(*) FILTER (WHERE cpt_fpop(xs, 'poisson', p) <> cpt_pelt(xs, 'poisson', p))
+FROM many, (VALUES (0.5), (3.0), (12.0), (50.0)) v(p)
+----
+0	0
+
+# --- edge cases ---------------------------------------------------------------------------
+
+query IIII
+SELECT cpt_fpop(NULL::DOUBLE[]), cpt_fpop([]::DOUBLE[]), cpt_fpop([5.0]), cpt_fpop([1.0, 2.0], 'poisson', 'aic')
+----
+NULL	[]	[1]	[2]
+
+statement error
+SELECT cpt_fpop([1.0, 2.0, 3.0], 'normal')
+----
+supports 'l2' and 'poisson'
+
+statement error
+SELECT cpt_fpop([1.0, 2.0, 3.0], 'l1')
+----
+supports 'l2' and 'poisson'
+
+statement error
+SELECT cpt_fpop([1.0, 2.0, 3.0], 'l2', 'mbic')
+----
+use cpt_pelt for mbic
+
+statement error
+SELECT cpt_fpop([1.0, 2.0, 3.0], 'l2', -1.0)
+----
+must be a finite number >= 0
+
+statement error
+SELECT cpt_fpop([1.0, 2.5], 'poisson')
+----
+non-negative integer values

@@ -321,6 +321,255 @@ int cpt_pelt(const cpt_cost *cost, int64_t n, cpt_penalty pen, int64_t min_size,
 	return rc;
 }
 
+//===--------------------------------------------------------------------===//
+// FPOP: functional pruning (Maidstone, Hocking, Rigaill & Fearnhead 2017)
+//===--------------------------------------------------------------------===//
+
+// Optimal partitioning with min_size 1, as cpt_pelt computes it: F[t] = min over live s of F[s] + C(s, t)
+// + beta, the first smallest winning, so F and prev are PELT's whenever the winner is live. Only which
+// candidates stay live differs. As a function of the last segment's parameter mu, candidate s at step t
+// costs q_s(mu) = F[s] + beta + C_mu(s, t). Every q_s gains the same C_mu(t, t + 1) at the next step, so
+// their order at each mu never changes; only the new candidate t, constant at F[t] + beta, enters. The
+// line of mu is therefore split into pieces, each owned by the candidate that is smallest there. At step
+// t a piece shrinks to where its owner stays at or below F[t] + beta (the cost's level set for slack
+// F[t] - F[s] - C(s, t)), the rest goes to t, and a candidate that owns no piece can never be smallest
+// again (its slack is also PELT's test, so FPOP keeps a subset of PELT's candidates). The winner at t is
+// smallest at its own mean, so it keeps the piece holding that mean at every earlier step: it is live.
+// When two candidates tie exactly at one mu, the piece holding it goes to one of them. At penalty 0 that
+// happens inside constant runs, where every split is free and many segmentations are optimal: PELT's
+// "first smallest" then falls to rounding noise in the costs, and FPOP may return another optimum.
+
+typedef struct {
+	double *lo;
+	double *hi;
+	int64_t *owner;
+	int64_t count;
+	int64_t cap;
+} fpop_pieces;
+
+// cand[0..n_cand) are the live candidates in increasing order, vals[j] = F[cand[j]] + C(cand[j], t).
+// set_lo / set_hi: each candidate's level set at the current step; seen[s] = the last step s owned a piece.
+typedef struct {
+	double *F;
+	int64_t *prev;
+	int64_t *cand;
+	double *vals;
+	double *set_lo;
+	double *set_hi;
+	int64_t *seen;
+	int64_t n_cand;
+	fpop_pieces cur;
+	fpop_pieces next;
+} fpop_ws;
+
+static void fpop_pieces_free(fpop_pieces *p) {
+	free(p->lo);
+	free(p->hi);
+	free(p->owner);
+}
+
+// Room for cap pieces; whether all three arrays could grow.
+static int fpop_pieces_reserve(fpop_pieces *p, int64_t cap) {
+	if (cap <= p->cap) {
+		return 1;
+	}
+	double *lo = (double *)cpt_realloc_array(p->lo, (size_t)cap, sizeof(double));
+	p->lo = lo ? lo : p->lo;
+	double *hi = (double *)cpt_realloc_array(p->hi, (size_t)cap, sizeof(double));
+	p->hi = hi ? hi : p->hi;
+	int64_t *owner = (int64_t *)cpt_realloc_array(p->owner, (size_t)cap, sizeof(int64_t));
+	p->owner = owner ? owner : p->owner;
+	if (!lo || !hi || !owner) {
+		return 0;
+	}
+	p->cap = cap;
+	return 1;
+}
+
+// Append [lo, hi] owned by owner, merging it into the last piece when that has the same owner.
+static void fpop_pieces_push(fpop_pieces *p, double lo, double hi, int64_t owner) {
+	if (p->count > 0 && p->owner[p->count - 1] == owner) {
+		p->hi[p->count - 1] = hi;
+		return;
+	}
+	p->lo[p->count] = lo;
+	p->hi[p->count] = hi;
+	p->owner[p->count] = owner;
+	p->count++;
+}
+
+static void fpop_ws_free(fpop_ws *w) {
+	free(w->F);
+	free(w->prev);
+	free(w->cand);
+	free(w->vals);
+	free(w->set_lo);
+	free(w->set_hi);
+	free(w->seen);
+	fpop_pieces_free(&w->cur);
+	fpop_pieces_free(&w->next);
+}
+
+static int fpop_ws_complete(const fpop_ws *w) {
+	return w->F && w->prev && w->cand && w->vals && w->set_lo && w->set_hi && w->seen;
+}
+
+// Step 0: candidate 0, owning the whole line, with F[0] = -beta as in PELT.
+static void fpop_ws_start(fpop_ws *w, int64_t n, double beta) {
+	for (int64_t s = 0; s <= n; s++) {
+		w->seen[s] = -1;
+	}
+	w->F[0] = -beta;
+	w->cand[0] = 0;
+	w->n_cand = 1;
+	fpop_pieces_push(&w->cur, -INFINITY, INFINITY, 0);
+}
+
+static int fpop_ws_alloc(fpop_ws *w, int64_t n, double beta, char *err) {
+	memset(w, 0, sizeof(*w));
+	size_t n1 = (size_t)n + 1;
+	w->F = (double *)cpt_malloc_array(n1, sizeof(double));
+	w->prev = (int64_t *)cpt_calloc(n1, sizeof(int64_t));
+	w->cand = (int64_t *)cpt_malloc_array(n1, sizeof(int64_t));
+	w->vals = (double *)cpt_malloc_array(n1, sizeof(double));
+	w->set_lo = (double *)cpt_malloc_array(n1, sizeof(double));
+	w->set_hi = (double *)cpt_malloc_array(n1, sizeof(double));
+	w->seen = (int64_t *)cpt_malloc_array(n1, sizeof(int64_t));
+	if (!fpop_ws_complete(w) || !fpop_pieces_reserve(&w->cur, 16) || !fpop_pieces_reserve(&w->next, 16)) {
+		fpop_ws_free(w);
+		return out_of_memory(err, "the FPOP workspace");
+	}
+	fpop_ws_start(w, n, beta);
+	return 0;
+}
+
+// F[t] and prev[t] over the live candidates, the first with the smallest value, as pelt_evaluate_each.
+static void fpop_evaluate(fpop_ws *w, const cpt_cost *cost, double beta, int64_t t) {
+	double best = INFINITY;
+	int64_t arg = 0;
+	for (int64_t j = 0; j < w->n_cand; j++) {
+		w->vals[j] = w->F[w->cand[j]] + cost->eval(cost->ctx, w->cand[j], t);
+		if (w->vals[j] + beta < best) {
+			best = w->vals[j] + beta;
+			arg = w->cand[j];
+		}
+	}
+	w->F[t] = best;
+	w->prev[t] = arg;
+}
+
+// Each candidate's level set at t; an empty one (lo > hi) where it is above F[t] + beta everywhere.
+static void fpop_level_sets(fpop_ws *w, const cpt_cost *cost, int64_t t) {
+	for (int64_t j = 0; j < w->n_cand; j++) {
+		int64_t s = w->cand[j];
+		double slack = w->F[t] - w->vals[j];
+		w->set_lo[s] = INFINITY;
+		w->set_hi[s] = -INFINITY;
+		if (slack >= 0) {
+			cost->level_set(cost->ctx, s, t, slack, &w->set_lo[s], &w->set_hi[s]);
+		}
+	}
+}
+
+// One piece of step t - 1 into next: its owner keeps the part inside its level set, t takes the rest.
+static void fpop_split_piece(fpop_ws *w, int64_t i, int64_t t) {
+	const fpop_pieces *p = &w->cur;
+	int64_t s = p->owner[i];
+	double a = p->lo[i] > w->set_lo[s] ? p->lo[i] : w->set_lo[s];
+	double b = p->hi[i] < w->set_hi[s] ? p->hi[i] : w->set_hi[s];
+	if (a > b) {
+		fpop_pieces_push(&w->next, p->lo[i], p->hi[i], t);
+		return;
+	}
+	if (p->lo[i] < a) {
+		fpop_pieces_push(&w->next, p->lo[i], a, t);
+	}
+	fpop_pieces_push(&w->next, a, b, s);
+	w->seen[s] = t;
+	if (b < p->hi[i]) {
+		fpop_pieces_push(&w->next, b, p->hi[i], t);
+	}
+}
+
+// The pieces of step t; a piece splits into at most three.
+static int fpop_split(fpop_ws *w, int64_t t, char *err) {
+	if (!fpop_pieces_reserve(&w->next, 3 * w->cur.count + 1)) {
+		return out_of_memory(err, "the FPOP pieces");
+	}
+	w->next.count = 0;
+	for (int64_t i = 0; i < w->cur.count; i++) {
+		fpop_split_piece(w, i, t);
+	}
+	fpop_pieces tmp = w->cur;
+	w->cur = w->next;
+	w->next = tmp;
+	return 0;
+}
+
+// Keep the candidates that own a piece at t, in order, then admit t.
+static void fpop_compact(fpop_ws *w, int64_t t) {
+	int64_t keep = 0;
+	for (int64_t j = 0; j < w->n_cand; j++) {
+		if (w->seen[w->cand[j]] == t) {
+			w->cand[keep++] = w->cand[j];
+		}
+	}
+	w->cand[keep++] = t;
+	w->n_cand = keep;
+}
+
+// One unit per evaluation (weighted) and one per piece, for the level sets and the split.
+static int fpop_run(fpop_ws *w, const cpt_cost *cost, double beta, int64_t n, cpt_budget *budget, char *err) {
+	for (int64_t t = 1; t <= n; t++) {
+		fpop_evaluate(w, cost, beta, t);
+		int rc = cpt_budget_charge(budget, w->n_cand * cost->eval_weight + w->cur.count, err);
+		if (rc) {
+			return rc;
+		}
+		fpop_level_sets(w, cost, t);
+		if (fpop_split(w, t, err)) {
+			return 1;
+		}
+		fpop_compact(w, t);
+	}
+	return 0;
+}
+
+static int fpop_supported(const cpt_cost *cost, cpt_penalty pen, char *err) {
+	if (!cost->level_set) {
+		snprintf(err, CPT_ERR_LEN, "cost '%s' has no functional form here; cpt_fpop supports 'l2' and 'poisson'",
+		         cost->name);
+		return 0;
+	}
+	if (pen.mbic) {
+		snprintf(err, CPT_ERR_LEN, "the 'mbic' penalty depends on segment lengths, which functional pruning cannot "
+		                           "use; use cpt_pelt for mbic");
+		return 0;
+	}
+	return 1;
+}
+
+int cpt_fpop(const cpt_cost *cost, int64_t n, cpt_penalty pen, cpt_budget *budget, cpt_bkps *out, char *err) {
+	out->pos = NULL;
+	out->count = 0;
+	if (!fpop_supported(cost, pen, err)) {
+		return 1;
+	}
+	if (n < 2) {
+		return bkps_single(n, out, err);
+	}
+	fpop_ws w;
+	if (fpop_ws_alloc(&w, n, pen.beta, err)) {
+		return 1;
+	}
+	int rc = fpop_run(&w, cost, pen.beta, n, budget, err);
+	if (rc == 0) {
+		rc = bkps_backtrack(w.prev, n, out, err);
+	}
+	fpop_ws_free(&w);
+	return rc;
+}
+
 // PELT on several penalty values in one sweep (CROPS). The cost of a segment does not depend on the
 // penalty, and runs at nearby penalties keep nearly the same candidates, so at every step the union of
 // their candidates is evaluated once and each run takes its values from it. Each run admits, evaluates,
