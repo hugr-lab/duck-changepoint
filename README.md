@@ -351,19 +351,34 @@ answers have the same cost to the last digit.
 
 ## Performance
 
-`make bench` (Apple M-series laptop, DuckDB 2.0.0, l2 PELT, segments of 600 points):
+`make bench` (one series per query, median of 3; Apple M5 Pro, 18 cores, DuckDB 1.5.6 with its defaults
+`threads = 18` and `memory_limit = 38.3 GiB`, `cpt_max_evaluations = 0`). The changes and their
+before/after timings are in [docs/HISTORY.md](docs/HISTORY.md).
 
-| n | time | segments |
+| case | time | result |
 |---|---|---|
-| 1e4 | 0.01 s | 16 |
-| 1e5 | 0.08 s | 152 |
-| 1e6 | 0.84 s | 1516 |
+| l2 PELT, 1e4, segments of 600 | 0.007 s | 16 segments |
+| l2 PELT, 1e5, segments of 600 | 0.079 s | 152 |
+| l2 PELT, 1e6, segments of 600 | 0.806 s | 1516 |
+| l2 PELT, 1e5, 3 changes | 2.2 s ¹ | 4 |
+| l1 PELT, 1e5, segments of 600 | 0.504 s | 152 |
+| l1 PELT, 1e6, segments of 600 | 7.057 s | 1516 |
+| l1 PELT, 1e5, 3 changes | 5.083 s | 4 |
+| l2 Binseg, 1e6, 3 changes | 0.015 s | 4 |
+| l1 Binseg, 1e6, 3 changes | 0.309 s | 4 |
+| l2 Dynp, 1e4, 3 change points | 0.211 s | 4 |
+| l1 Dynp, 1e4, 3 change points | 2.705 s | 4 |
+| l2 CROPS, 1e5, segments of 600, β from 2 ln n to 20 ln n | 1.169 s | 6 segmentations |
+| l1 CROPS, 1e4, segments of 600, β from 2 ln n to 20 ln n | 0.247 s | 5 segmentations |
+
+¹ The bench run read 2.78 s. Run alone, alternating with the previous build (2.22 s in the same bench),
+both builds take the same time (docs/HISTORY.md), so 2.2 s.
 
 PELT runs in linear expected time when the number of change points grows with n. With only a few
 change points in a very long series, little can be pruned inside the long segments and the run time
 approaches O(n²). Binary segmentation stays O(n log n) in that case: on 1e5 points with 3 changes it
-takes 2 ms, against 0.1 s for l2 PELT and about 6 s for l1 PELT, where each evaluation costs
-O(log n). `cpt_dynp` is O(n_bkps · n²) and meant for series up to roughly 1e4 points.
+takes 2 ms, against about 2 s for l2 PELT and 5 s for l1 PELT, where each evaluation costs O(log n)
+(the rows with 3 changes above). `cpt_dynp` is O(n_bkps · n²) and meant for series up to roughly 1e4 points.
 
 ## Limits and cancellation
 
@@ -421,7 +436,7 @@ These are run by hand:
 ```sh
 make compare_ruptures   # 200 random series against ruptures
 make check_optimality   # PELT against unpruned Optimal Partitioning
-make bench              # timings above
+make bench              # the timings in Performance (on DuckDB 1.5.6: see bench/bench.sql)
 make joern_leaks        # static allocation/release audit with Joern
 ```
 

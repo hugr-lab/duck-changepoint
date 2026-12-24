@@ -50,10 +50,15 @@ check_optimality: release
 
 # Standalone C tests of src/core under AddressSanitizer + UndefinedBehaviorSanitizer (no DuckDB needed).
 # CPT_FAULT_INJECTION lets the test fail every allocation in turn (src/include/cpt_alloc.h).
+# With clang also unsigned-integer-overflow: not undefined behaviour, so UBSan leaves it out, but a wrapped
+# size or index is a bug here (the core has no intentional unsigned wrap-around). gcc has no such check.
 CORE_TEST_BIN := build/test_core
+comma := ,
+CC_IS_CLANG := $(shell $(CC) --version 2>/dev/null | grep -c clang)
+CORE_SANITIZERS := address,undefined$(if $(filter-out 0,$(CC_IS_CLANG)),$(comma)unsigned-integer-overflow)
 test_core:
 	@mkdir -p build
-	$(CC) -std=c11 -g -O1 -fsanitize=address,undefined -fno-sanitize-recover=undefined -fno-omit-frame-pointer \
+	$(CC) -std=c11 -g -O1 -fsanitize=$(CORE_SANITIZERS) -fno-sanitize-recover=all -fno-omit-frame-pointer \
 		-Wall -Wextra -DCPT_FAULT_INJECTION -Isrc/include test/c/test_core.c src/core/cost.c src/core/cost_l1.c \
 		src/core/algo.c src/core/online.c -lm -o $(CORE_TEST_BIN)
 	$(CORE_TEST_BIN)
@@ -97,8 +102,11 @@ joern_leaks:
 crap:
 	$(PYTHON_BIN) tools/crap/crap.py
 
+# On the venv's DuckDB (the latest release). For DuckDB 1.5.6, after `make test_compat`:
+#   make bench BENCH_PYTHON=configure/venv-compat/bin/python3
+BENCH_PYTHON ?= $(PYTHON_VENV_BIN)
 bench: release
-	$(PYTHON_VENV_BIN) bench/run_bench.py build/release/$(EXTENSION_NAME).duckdb_extension
+	$(BENCH_PYTHON) bench/run_bench.py build/release/$(EXTENSION_NAME).duckdb_extension
 
 clean: clean_build clean_cmake
 clean_all: clean clean_configure
@@ -116,5 +124,5 @@ help:
 	@echo "make leak_check       - every SQL function and the core under macOS leaks (needs brew duckdb)"
 	@echo "make joern_leaks      - static allocation/release audit of src/ with Joern"
 	@echo "make crap             - CRAP score per C function (lizard + llvm-cov); fails at CRAP >= 10"
-	@echo "make bench            - l2 PELT runtime for n = 1e4, 1e5, 1e6"
+	@echo "make bench            - PELT, Binseg, Dynp and CROPS runtimes (median of 3)"
 

@@ -10,14 +10,21 @@
 //   - every allocation failing in turn gives an "out of memory" error and no leak (needs
 //     -DCPT_FAULT_INJECTION, see src/include/cpt_alloc.h; leaks are caught by ASan/LSan and `leaks`)
 //   - work limits hit at every stage stop cleanly; invalid arguments are rejected
+//   - array allocations whose size overflows size_t fail as out of memory instead of wrapping
+//   - a cost's batch evaluations (eval_to, eval_from) equal eval() bit for bit, for every count and
+//     remainder, and Binseg and Dynp through them give the segmentations they give with eval() alone
+//   - CROPS (shared PELT sweeps) equals the plain sequential search, entry for entry and bit for bit
+//   - the l1 ranks (radix sort) equal a qsort by (value, position), with ties, signed zeros and extremes
 //   - the online detector: its statistic, alarms and change estimates equal a naive recomputation over
 //     every candidate after every point; few candidates survive; the trained baseline is right; feeding in
 //     any chunking with encode/decode in between gives identical results; corrupt states are rejected
 
 #include "algo.h"
 #include "cost.h"
+#include "cpt_alloc.h"
 #include "online.h"
 
+#include <float.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -285,6 +292,311 @@ static int test_budgets(void) {
 			      kind, (long long)limit, rc, err);
 			checks++;
 		}
+	}
+	return checks;
+}
+
+// The l1 ranks must order by value and break ties by position, as the qsort it replaced did; -0.0 and
+// +0.0 compare equal, so they tie.
+typedef struct {
+	double v;
+	int64_t i;
+} value_index;
+
+static int cmp_value_index(const void *pa, const void *pb) {
+	const value_index *a = pa, *b = pb;
+	if (a->v != b->v) {
+		return a->v < b->v ? -1 : 1;
+	}
+	return (a->i > b->i) - (a->i < b->i);
+}
+
+static int ranks_match(const double *x, int64_t n) {
+	value_index *vi = malloc(sizeof(value_index) * (size_t)(n + 1));
+	double *sorted = malloc(sizeof(double) * (size_t)(n + 1));
+	uint32_t *rank = malloc(sizeof(uint32_t) * (size_t)(n + 1));
+	char err[CPT_ERR_LEN];
+	int ok = cpt_cost_l1_ranks(x, n, sorted, rank, err) == 0;
+	for (int64_t i = 0; i < n; i++) {
+		vi[i] = (value_index) {x[i], i};
+	}
+	qsort(vi, (size_t)n, sizeof(value_index), cmp_value_index);
+	for (int64_t r = 0; ok && r < n; r++) {
+		// bitwise, so that -0.0 and +0.0 are told apart
+		ok = rank[vi[r].i] == (uint32_t)r && memcmp(&sorted[r], &vi[r].v, sizeof(double)) == 0;
+	}
+	free(vi);
+	free(sorted);
+	free(rank);
+	return ok;
+}
+
+static const double SPECIAL[] = {0.0, -0.0, DBL_MAX, -DBL_MAX, DBL_MIN, -DBL_MIN, 4.9e-324, -4.9e-324, 1.0, -1.0, 0.5};
+#define N_SPECIAL ((int64_t)(sizeof(SPECIAL) / sizeof(SPECIAL[0])))
+
+// kind 0: specials only (ties everywhere), 1: small integers (most key bytes equal: skipped passes),
+// 2: specials mixed with normals, 3: one value repeated (every pass skipped).
+static double rank_value(int kind) {
+	switch (kind) {
+	case 0:
+		return SPECIAL[(int64_t)(uniform() * N_SPECIAL)];
+	case 1:
+		return round(uniform() * 6 - 3);
+	case 2:
+		return uniform() < 0.3 ? SPECIAL[(int64_t)(uniform() * N_SPECIAL)] : normal() * 1e3;
+	default:
+		return -0.0;
+	}
+}
+
+static int test_l1_ranks(void) {
+	int checks = 0;
+	const int64_t sizes[] = {0, 1, 2, 3, 17, 256, 1000, 70000};
+	for (int s = 0; s < (int)(sizeof(sizes) / sizeof(sizes[0])); s++) {
+		double *x = malloc(sizeof(double) * (size_t)(sizes[s] + 1));
+		for (int kind = 0; kind < 4; kind++) {
+			for (int64_t i = 0; i < sizes[s]; i++) {
+				x[i] = rank_value(kind);
+			}
+			CHECK(ranks_match(x, sizes[s]), "l1 ranks differ from qsort: n=%lld kind=%d", (long long)sizes[s], kind);
+			checks++;
+		}
+		free(x);
+	}
+	return checks;
+}
+
+// Sizes that overflow size_t saturate, and the allocation fails instead of returning a short block.
+static int test_size_overflow(void) {
+	size_t half = SIZE_MAX / 2 + 1;
+	CHECK(cpt_size_mul(half, 2) == SIZE_MAX && cpt_size_mul(2, half) == SIZE_MAX, "size product did not saturate");
+	CHECK(cpt_size_mul(SIZE_MAX, 0) == 0 && cpt_size_mul(0, SIZE_MAX) == 0 && cpt_size_mul(6, 7) == 42,
+	      "size product wrong");
+	CHECK(cpt_size_mul(cpt_size_mul(half, 2), 8) == SIZE_MAX, "a saturated product did not stay saturated");
+	CHECK(cpt_malloc_array(half, 2) == NULL && cpt_calloc_array(half, 2) == NULL &&
+	          cpt_realloc_array(NULL, half, 2) == NULL,
+	      "an overflowing array allocation succeeded");
+	void *p = cpt_malloc_array(4, sizeof(double));
+	void *q = cpt_calloc_array(4, sizeof(double));
+	void *r = cpt_realloc_array(NULL, 4, sizeof(double));
+	CHECK(p && q && r, "a small array allocation failed");
+	free(p);
+	free(q);
+	free(r);
+	return 5;
+}
+
+// eval_to must return exactly eval()'s values: PELT's results depend on it bit for bit.
+static int eval_to_matches(const cpt_cost *cost, int64_t n) {
+	int64_t a[23];
+	double got[23];
+	int ok = 1;
+	for (int64_t count = 0; count <= 23; count++) {
+		int64_t b = 1 + (int64_t)(uniform() * n);
+		for (int64_t j = 0; j < count; j++) {
+			a[j] = (int64_t)(uniform() * b); // unsorted, repeated starts allowed
+		}
+		cost->eval_to(cost->ctx, a, count, b, got);
+		for (int64_t j = 0; j < count; j++) {
+			double want = cost->eval(cost->ctx, a[j], b);
+			ok = ok && memcmp(&got[j], &want, sizeof(double)) == 0;
+		}
+	}
+	return ok;
+}
+
+static int eval_from_matches(const cpt_cost *cost, int64_t n) {
+	int64_t b[23];
+	double got[23];
+	int ok = 1;
+	for (int64_t count = 0; count <= 23; count++) {
+		int64_t a = (int64_t)(uniform() * n);
+		for (int64_t j = 0; j < count; j++) {
+			b[j] = a + 1 + (int64_t)(uniform() * (n - a)); // unsorted, repeated ends allowed
+		}
+		cost->eval_from(cost->ctx, a, b, count, got);
+		for (int64_t j = 0; j < count; j++) {
+			double want = cost->eval(cost->ctx, a, b[j]);
+			ok = ok && memcmp(&got[j], &want, sizeof(double)) == 0;
+		}
+	}
+	return ok;
+}
+
+// Binseg with the batch forms against the same cost with them removed: the same splits, including
+// segments longer than one batch chunk (64 split points) and ties between equal values.
+static int binseg_batch_matches(const cpt_cost *cost, int64_t n) {
+	cpt_cost each = *cost;
+	each.eval_to = NULL;
+	each.eval_from = NULL;
+	char err[CPT_ERR_LEN];
+	int ok = 1;
+	for (int64_t min_size = 1; min_size <= 4; min_size++) {
+		for (int64_t n_bkps = -1; n_bkps <= 3; n_bkps += 2) {
+			cpt_bkps x = {0}, y = {0}; // freed below even when the calls are skipped or fail
+			ok = ok && cpt_binseg(cost, n, n_bkps, 4.0, min_size, NULL, &x, err) == 0 &&
+			     cpt_binseg(&each, n, n_bkps, 4.0, min_size, NULL, &y, err) == 0 && x.count == y.count &&
+			     (x.count == 0 || memcmp(x.pos, y.pos, sizeof(int64_t) * (size_t)x.count) == 0);
+			cpt_bkps_free(&x);
+			cpt_bkps_free(&y);
+		}
+	}
+	return ok;
+}
+
+// Dynp likewise, on the first n' = min(n, 300) points (Dynp is O(n_bkps n^2)), which still spans
+// several batch chunks.
+static int dynp_batch_matches(const cpt_cost *cost, int64_t n) {
+	cpt_cost each = *cost;
+	each.eval_to = NULL;
+	each.eval_from = NULL;
+	int64_t np = n < 300 ? n : 300;
+	char err[CPT_ERR_LEN];
+	int ok = 1;
+	for (int64_t min_size = 1; min_size <= 3; min_size++) {
+		for (int64_t n_bkps = 0; n_bkps <= 3 && (n_bkps + 1) * min_size <= np; n_bkps++) {
+			cpt_bkps x = {0}, y = {0}; // freed below even when the calls are skipped or fail
+			ok = ok && cpt_dynp(cost, np, n_bkps, min_size, NULL, &x, err) == 0 &&
+			     cpt_dynp(&each, np, n_bkps, min_size, NULL, &y, err) == 0 && x.count == y.count &&
+			     memcmp(x.pos, y.pos, sizeof(int64_t) * (size_t)x.count) == 0;
+			cpt_bkps_free(&x);
+			cpt_bkps_free(&y);
+		}
+	}
+	return ok;
+}
+
+static int test_eval_to(void) {
+	int checks = 0;
+	for (int iter = 0; iter < 80; iter++) {
+		cpt_cost_kind kind = (cpt_cost_kind)(iter % 4);
+		int64_t n = 1 + (int64_t)(uniform() * (iter < 40 ? 20 : 3000));
+		double *x = malloc(sizeof(double) * (size_t)n);
+		make_series(x, n, kind);
+		cpt_cost cost;
+		char err[CPT_ERR_LEN];
+		int created = cpt_cost_create(kind, x, n, &cost, err) == 0;
+		CHECK(created, "cost %d n=%lld: create failed: %s", kind, (long long)n, err);
+		if (created) {
+			CHECK(!cost.eval_to || eval_to_matches(&cost, n), "cost %d n=%lld: eval_to differs from eval", kind,
+			      (long long)n);
+			CHECK(!cost.eval_from || eval_from_matches(&cost, n), "cost %d n=%lld: eval_from differs from eval", kind,
+			      (long long)n);
+			CHECK(!cost.eval_from || binseg_batch_matches(&cost, n),
+			      "cost %d n=%lld: Binseg differs with the batch forms", kind, (long long)n);
+			CHECK(!cost.eval_to || dynp_batch_matches(&cost, n), "cost %d n=%lld: Dynp differs with the batch forms",
+			      kind, (long long)n);
+			CHECK(kind != CPT_COST_L1 || (cost.eval_to && cost.eval_from), "l1 has no batch forms");
+			cpt_cost_destroy(&cost);
+			checks++;
+		}
+		free(x);
+	}
+	return checks;
+}
+
+// The CROPS search as it was before shared sweeps: one cpt_pelt per penalty, depth first, entries merged by
+// change point count. The reference for cpt_crops.
+typedef struct {
+	double b0, b1;
+	int64_t i0, i1;
+} ref_interval;
+
+static int64_t ref_add(cpt_crops_entry *e, int64_t *count, const cpt_cost *cost, cpt_bkps b, double beta) {
+	for (int64_t i = 0; i < *count; i++) {
+		if (e[i].bkps.count == b.count) {
+			e[i].penalty = fmin(e[i].penalty, beta);
+			cpt_bkps_free(&b);
+			return i;
+		}
+	}
+	e[*count] = (cpt_crops_entry) {beta, cpt_segmentation_cost(cost, &b), b};
+	return (*count)++;
+}
+
+static int64_t ref_run(cpt_crops_entry *e, int64_t *count, const cpt_cost *cost, int64_t n, double beta,
+                       int64_t min_size) {
+	cpt_bkps b;
+	char err[CPT_ERR_LEN];
+	CHECK(cpt_pelt(cost, n, (cpt_penalty) {beta, 0}, min_size, NULL, &b, err) == 0, "reference pelt: %s", err);
+	return ref_add(e, count, cost, b, beta);
+}
+
+static int ref_cmp(const void *pa, const void *pb) {
+	const cpt_crops_entry *a = pa, *b = pb;
+	if (a->penalty != b->penalty) {
+		return a->penalty < b->penalty ? -1 : 1;
+	}
+	return (a->bkps.count < b->bkps.count) - (a->bkps.count > b->bkps.count);
+}
+
+static int64_t ref_crops(const cpt_cost *cost, int64_t n, double lo, double hi, int64_t min_size,
+                         cpt_crops_entry *e) {
+	int64_t count = 0, top = 0;
+	ref_interval *st = malloc(sizeof(ref_interval) * (size_t)(2 * n + 4));
+	int64_t i_lo = ref_run(e, &count, cost, n, lo, min_size);
+	if (hi > lo) {
+		st[top++] = (ref_interval) {lo, hi, i_lo, ref_run(e, &count, cost, n, hi, min_size)};
+	}
+	while (top > 0) {
+		ref_interval iv = st[--top];
+		int64_t m0 = e[iv.i0].bkps.count - 1, m1 = e[iv.i1].bkps.count - 1;
+		double b = m0 > m1 + 1 ? (e[iv.i1].cost - e[iv.i0].cost) / (double)(m0 - m1) : NAN;
+		if (!(b > iv.b0 && b < iv.b1)) {
+			continue;
+		}
+		int64_t i = ref_run(e, &count, cost, n, b, min_size), m = e[i].bkps.count - 1;
+		if (m != m0 && m != m1) {
+			st[top++] = (ref_interval) {iv.b0, b, iv.i0, i};
+			st[top++] = (ref_interval) {b, iv.b1, i, iv.i1};
+		}
+	}
+	free(st);
+	qsort(e, (size_t)count, sizeof(cpt_crops_entry), ref_cmp);
+	return count;
+}
+
+static int same_entry(const cpt_crops_entry *a, const cpt_crops_entry *b) {
+	return memcmp(&a->penalty, &b->penalty, sizeof(double)) == 0 && memcmp(&a->cost, &b->cost, sizeof(double)) == 0 &&
+	       a->bkps.count == b->bkps.count &&
+	       memcmp(a->bkps.pos, b->bkps.pos, sizeof(int64_t) * (size_t)a->bkps.count) == 0;
+}
+
+static int crops_matches(const cpt_cost *cost, int64_t n, double lo, double hi, int64_t min_size) {
+	cpt_crops_entry *want = malloc(sizeof(cpt_crops_entry) * (size_t)(n + 2)), *got = NULL;
+	int64_t n_want = ref_crops(cost, n, lo, hi, min_size, want), n_got = 0;
+	char err[CPT_ERR_LEN];
+	int ok = cpt_crops(cost, n, lo, hi, min_size, NULL, &got, &n_got, err) == 0 && n_got == n_want;
+	for (int64_t i = 0; ok && i < n_got; i++) {
+		ok = same_entry(&got[i], &want[i]);
+	}
+	cpt_crops_free(got, n_got);
+	cpt_crops_free(want, n_want);
+	return ok;
+}
+
+// Every cost, penalty ranges from narrow to wide (many shared sweeps of two runs for l1), min_size 1 and 3.
+static int test_crops_shared(void) {
+	int checks = 0;
+	for (int iter = 0; iter < 48; iter++) {
+		cpt_cost_kind kind = (cpt_cost_kind)(iter % 4);
+		int64_t n = 50 + (int64_t)(uniform() * 1500);
+		double *x = malloc(sizeof(double) * (size_t)n);
+		make_series(x, n, kind);
+		cpt_cost cost;
+		char err[CPT_ERR_LEN];
+		int created = cpt_cost_create(kind, x, n, &cost, err) == 0;
+		CHECK(created, "cost %d n=%lld: create failed: %s", kind, (long long)n, err);
+		if (created) {
+			double lo = 0.2 + uniform() * 5, hi = lo * (1 + uniform() * 60);
+			CHECK(crops_matches(&cost, n, lo, hi, 1 + 2 * (iter / 4 % 2)), "cost %d n=%lld [%g, %g]: CROPS differs",
+			      kind, (long long)n, lo, hi);
+			CHECK(crops_matches(&cost, n, lo, lo, 1), "cost %d n=%lld: CROPS with pen_min = pen_max differs", kind,
+			      (long long)n);
+			cpt_cost_destroy(&cost);
+			checks += 2;
+		}
+		free(x);
 	}
 	return checks;
 }
@@ -675,6 +987,10 @@ int main(void) {
 	checks += test_extreme_arguments();
 	checks += test_budgets();
 	checks += test_invalid_arguments();
+	checks += test_l1_ranks();
+	checks += test_eval_to();
+	checks += test_crops_shared();
+	checks += test_size_overflow();
 	checks += test_online_exact();
 	checks += test_online_pruning();
 	checks += test_online_training();

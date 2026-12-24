@@ -4,14 +4,14 @@
 |---|---|---|---|
 | SQL logic tests | `make test` (debug), `make test_release` | yes | `test/sql/*.test`: results, errors, NULL/empty handling, overloads, GROUP BY, synthetic series |
 | Oldest DuckDB | `make test_compat` | recommended before release | the same SQL tests with DuckDB 1.5.6 |
-| Core C tests | `make test_core` | yes (CI) | `test/c/test_core.c` under ASan + UBSan: costs vs naive formulas, PELT vs Optimal Partitioning, Dynp vs exhaustive search, valid segmentations |
+| Core C tests | `make test_core` | yes (CI) | `test/c/test_core.c` under ASan + UBSan (with clang also `unsigned-integer-overflow`; every check aborts): costs vs naive formulas, PELT vs Optimal Partitioning, Dynp vs exhaustive search, valid segmentations, l1 ranks vs a qsort by (value, position), batch `eval_to`/`eval_from` vs `eval` bit for bit, Binseg and Dynp with and without them, CROPS vs the sequential search bit for bit |
 | Concurrency (core) | `make test_threads` | yes (CI) | `test/c/test_threads.c` under ThreadSanitizer: 8 threads run every algorithm on series from one shared buffer and match a single-threaded reference |
 | ruptures cross-check | `make compare_ruptures` | manual | 200 random series: PELT (l2, l1), Binseg (pen, n_bkps), Dynp |
 | Optimality | `make check_optimality` | manual | PELT vs unpruned O(n²) Optimal Partitioning, all costs, min_size 1–5, value penalties and MBIC |
 | Leaks (dynamic) | `make leak_check` | yes (CI, macOS) | every SQL function incl. error paths, and the core tests, under `leaks --atExit` |
 | Leaks (static) | `make joern_leaks` | manual | Joern audit: every allocation and `duckdb_create_*` is released, returned or struct-owned |
 | CRAP | `make crap` | yes (CI) | every C function in `src/` has CRAP < 10 (complexity from lizard, coverage from llvm-cov over all the tests above) |
-| Benchmark | `make bench` | manual | l2 PELT at n = 1e4, 1e5, 1e6 |
+| Benchmark | `make bench` | manual | `bench/bench.sql`: PELT, Binseg, Dynp and CROPS (l2, l1) on single series of 1e4 to 1e6 points, median of 3; results go to the README and docs/HISTORY.md |
 | R changepoint | `make test` in `duck-changepoint-reference` | manual | Nile, Lai2005fig4, wave.c44137, ftse100 |
 
 ## SQL tests (`test/sql/`)

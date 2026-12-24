@@ -9,6 +9,16 @@
   (`make crap`, checked in CI; previously 11 functions were at or above 10, the worst at 35).
 - Out-of-memory paths are tested by fault injection in `test_core`, and checked for leaks.
 - Clearer error when `cpt_crops` gets a NULL `pen_min` or `pen_max`.
+- Ported from `main` (hugr-lab/duck-changepoint#14), with the same core apart from interrupts: faster
+  `l1` cost. The candidates of a PELT step, Binseg's split points and Dynp's segment starts are
+  evaluated four at a time with their wavelet-matrix descents interleaved; the values are ranked with a
+  radix sort instead of `qsort`; CROPS shares evaluations between its two pending PELT runs. On DuckDB
+  2.0, `main` measured PELT 21–40%, Binseg 45%, Dynp 21% and CROPS 34% faster. Results are unchanged.
+- Array sizes that do not fit in `size_t` fail as out of memory instead of wrapping (wasm: `cpt_dynp`
+  on 65,536 points with 65,535 change points could otherwise write past its table). `l1` checks that
+  its whole index fits before allocating.
+- `make test_core` with clang adds `-fsanitize=unsigned-integer-overflow`. `make bench` covers PELT,
+  Binseg, Dynp and CROPS and reports medians of 3.
 
 ## 0.1.0 (2026-11-02)
 

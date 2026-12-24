@@ -2,7 +2,7 @@
 //
 //   make joern_leaks          (builds build/joern/cpg.bin with joern-parse, then runs this script)
 //
-// For every heap allocation (malloc/calloc/realloc, or the cpt_ wrappers in cpt_alloc.h) and every DuckDB handle creation
+// For every heap allocation (malloc/calloc/realloc, or the cpt_ wrappers in cpt_alloc.h, including the _array ones) and every DuckDB handle creation
 // (duckdb_create_*), check that the assigned value is
 //   - released in the same function (free / cpt_*_free / cpt_*_destroy / duckdb_destroy_*) or handed to
 //     DuckDB together with a delete callback (duckdb_*_set_bind_data / set_extra_info), or
@@ -62,7 +62,7 @@ def fieldOf(target: String): Option[String] =
         (kind, m.name, a.lineNumber.getOrElse(-1), s"$target = $callee(...)", verdict)
       }
 
-  val rows = audit("heap", "(cpt_)?(malloc|calloc|realloc)") ++ audit("duckdb", "duckdb_create_.*")
+  val rows = audit("heap", "(cpt_)?(malloc|calloc|realloc)(_array)?") ++ audit("duckdb", "duckdb_create_.*")
   println(f"${"kind"}%-7s ${"function"}%-28s ${"line"}%5s  ${"allocation"}%-52s verdict")
   rows.sortBy(r => (r._2, r._3)).foreach { case (k, f, l, what, v) =>
     println(f"$k%-7s $f%-28s $l%5d  ${what.take(52)}%-52s $v")

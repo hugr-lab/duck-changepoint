@@ -26,6 +26,46 @@ Killick, Fearnhead & Eckley (2012). F(t) is the optimal penalised cost of x₁..
 - **Complexity.** O(n) expected when the number of change points grows linearly with n, and O(n²) in
   the worst case.
 
+### Long series with few change points
+
+Inside a long homogeneous segment that started at τ, PELT keeps every candidate τ < s < t. With
+both F(s) and F(t) ending their last segment at τ,
+
+    F(s) + C(s, t) − F(t) = C(τ, s) + C(s, t) − C(τ, t) ≤ 0,
+
+so the pruning test F(s) + C(s, t) + K > F(t) never holds for them, although each of them is about β
+worse than τ for good. The work grows as O(n²): on 1e5 points with 3 changes, l2 PELT does about
+1e9 evaluations (2.2 s) and l1 PELT 2.9e8 (5 s, each evaluation O(log n)).
+
+**Bounding the rest of the series does not help.** A rule that is exact and keeps the results
+identical can prune s when F(s) + C(s, t) + β + LB(t) > UB, where UB is the cost of any segmentation and
+LB(t) a lower bound on the optimal penalised cost of x[t..n). One such bound, for l2 and l1 (costs
+that are never negative and superadditive), splits x[t..n) into blocks and sums min(C(block), β). It
+loses about one variance unit per block, and blocks cannot usefully be longer than about β points.
+So the gap grows like (n − t)/β, while pruning needs it below about β. Measured with the best
+possible UB (the optimum itself) and the best of block sizes 2 to 4096: 99.6% of the evaluations
+remain for l2 (1e5 points, 3 changes) and 98.3% for l1, with identical results. The rule only bites in
+the last ~β² steps.
+
+**Functional pruning is not used.** FPOP (Maidstone, Hocking, Rigaill & Fearnhead 2017) keeps, for
+each candidate, the range of segment means for which it is optimal, and drops it once that range is
+empty. With few changes that makes the search about O(n log n). It finds an optimal segmentation, but
+not always the same one: it evaluates costs through quadratic pieces instead of prefix sums, so
+values differ in the last bits and exact or near ties can resolve differently. It also exists only for
+costs with a one-parameter functional form (l2, poisson; l1 with piecewise-linear pieces). cpt keeps
+PELT's results bit for bit, so it does not switch.
+
+**What to use instead.**
+
+- `cpt_binseg` is O(n log n) for balanced splits, whatever the number of changes (16 ms for l2 and
+  0.4 s for l1 on 1e6 points with 3 changes). Very unbalanced splits, such as one point split off at a
+  time, cost O(n²) (see Binary segmentation below). It is greedy: each split is the best one given the earlier ones, so it can
+  miss the optimum when changes are close together or partly cancel. With a known number of changes,
+  `cpt_binseg(xs, cost, n_bkps)` is the usual choice.
+- For an optimal answer, cpt_pelt's run time is O(n²) evaluations, bounded by `cpt_max_evaluations`
+  (see the README): about 2 s for l2 and 5 s for l1 on 1e5 points with 3 changes, and roughly 100 times that at
+  1e6.
+
 ## Binary segmentation (`cpt_binseg`)
 
 Starting from the whole series, take the segment whose best single split has the largest gain
@@ -64,3 +104,14 @@ Optimal segmentations with the same number of change points have the same Q, so 
 de-duplicated by count. Each entry keeps the smallest β at which PELT returned it.
 CROPS depends on PELT being exact. Before the min_size fix above, sub-optimal PELT answers made
 CROPS skip parts of the envelope with the `normal` cost (where m ≥ 2).
+
+**Shared sweeps.** The search is depth first. An interval's β_int depends only on the interval and the
+costs of its two segmentations, which never change, so when the search needs a PELT result, the runs
+of the next intervals on its stack are known too. In practice these are the two halves just pushed:
+every older interval was run in an earlier sweep, and the next ones depend on these two results. For
+costs with a batch form (`l1`), those two runs go through one sweep over t (`pelt_many`). At each step
+the union of their candidates is evaluated once, since C(s, t) does not depend on β and runs at
+nearby penalties keep nearly the same candidates. Each run then admits, evaluates, charges and prunes
+as a single PELT run, and the search uses the results in its own order. Runs, results and entries are
+the same as before (`test_core` compares them bit for bit with the sequential search). An `l2`
+evaluation is cheaper than building the union, so `l2`, `normal` and `poisson` keep one run at a time.
