@@ -16,7 +16,7 @@ M5 Pro, median of 3, docs/HISTORY.md):
 - `cpt_crops`: 34% on 1e4 points; sharing evaluations between its two pending PELT runs alone gives
   28% on 1e5 points.
 
-The other costs run at the same speed as before.
+The other costs run at the same speed as before, except `cpt_binseg` with many segments (see Fixed).
 
 New since 0.1.0:
 
@@ -32,13 +32,13 @@ Fixed:
 - Array sizes that do not fit in `size_t` fail as out of memory instead of wrapping. On 32-bit targets
   (wasm) `cpt_dynp` on 65,536 points with 65,535 change points could otherwise allocate a table too
   short for what it writes. `l1` checks that its whole index fits before allocating.
-- `cpt_max_evaluations` now bounds `cpt_binseg` however many segments it makes. Choosing each split
-  scans every segment, work that was not counted, so a low penalty on a long series ran far past the
-  limit (10⁵ points at penalty 0 finished after 5.8 s without the limit firing); it now stops at the
-  limit (after 1.2 s). On DuckDB 2.0 a running Binseg also checks for an interrupt at every split. So
-  calls that make tens of thousands of segments reach the default limit sooner: on 10⁵ points, up to
-  about 40,000 change points finish (before, any number did). Raise `cpt_max_evaluations` (0 = no
-  limit) to let a larger one finish.
+- `cpt_binseg` with a low penalty on a long series. Choosing each split scanned every segment, work
+  that grew with the square of the number of segments and that `cpt_max_evaluations` did not count, so
+  such a call ran far past the limit (10⁵ points at penalty 0 finished after 5.8 s without the limit
+  firing). Binseg now keeps its segments in a heap and picks each split from it, with the same results,
+  and counts one unit of the limit per split. The same call is about 20× faster (10.2 → 0.5 s, both
+  measured on one busy machine); `make bench`'s penalty-0 row on 10⁵ points goes from 17.4 to 0.07 s
+  (l1: 15.8 to 1.3 s). On DuckDB 2.0 a running Binseg also checks for an interrupt at every split.
 - On DuckDB 2.0, a call checked the query that bound it for interrupts, not the query running it, and
   DuckDB can keep a bound expression longer than that query (an index over a `cpt_*` expression). So
   interrupting one connection could stop another connection's insert into such a table, and after the
