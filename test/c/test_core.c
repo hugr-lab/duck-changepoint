@@ -632,10 +632,117 @@ static int test_crops_shared(void) {
 	return checks;
 }
 
-// The work limit bounds Binseg however many segments form: picking each split scans every segment, and
-// that scan is charged too. Splitting 600 points into 600 segments (a negative penalty) scans at least
-// 1 + 2 + ... + 599 = 179700 segments, far more than its 2 n log n or so cost evaluations. The budget
-// must not change the segmentation.
+// Binseg as it was before the split heap: segments kept in position order, the best split found by a
+// scan over all of them (largest gain, the first on ties), one eval() per half. The reference for
+// cpt_binseg, which must return the same segment ends.
+typedef struct {
+	int64_t a, b, split;
+	double gain;
+} ref_seg;
+
+static void ref_best_split(const cpt_cost *cost, int64_t m, ref_seg *g) {
+	g->split = -1;
+	g->gain = -INFINITY;
+	if ((g->b - g->a) / 2 < m) {
+		return;
+	}
+	double best = INFINITY;
+	for (int64_t s = g->a + m; s <= g->b - m; s++) {
+		double v = cost->eval(cost->ctx, g->a, s) + cost->eval(cost->ctx, s, g->b);
+		if (v < best) {
+			best = v;
+			g->split = s;
+		}
+	}
+	g->gain = cost->eval(cost->ctx, g->a, g->b) - best;
+}
+
+static int64_t ref_binseg(const cpt_cost *cost, int64_t n, int64_t n_bkps, double pen, int64_t m, int64_t *ends) {
+	ref_seg *g = malloc(sizeof(ref_seg) * (size_t)(n / m + 2));
+	int64_t k = 1;
+	g[0] = (ref_seg) {0, n, -1, -INFINITY};
+	ref_best_split(cost, m, &g[0]);
+	for (;;) {
+		int64_t best = -1;
+		for (int64_t i = 0; i < k; i++) {
+			if (g[i].split >= 0 && (best < 0 || g[i].gain > g[best].gain)) {
+				best = i;
+			}
+		}
+		if (best < 0 || (n_bkps >= 0 ? k - 1 >= n_bkps : !(g[best].gain > pen))) {
+			break;
+		}
+		memmove(&g[best + 2], &g[best + 1], sizeof(ref_seg) * (size_t)(k - best - 1));
+		g[best + 1] = (ref_seg) {g[best].split, g[best].b, -1, -INFINITY};
+		g[best].b = g[best].split;
+		k++;
+		ref_best_split(cost, m, &g[best]);
+		ref_best_split(cost, m, &g[best + 1]);
+	}
+	for (int64_t i = 0; i < k; i++) {
+		ends[i] = g[i].b;
+	}
+	free(g);
+	return k;
+}
+
+static int binseg_matches(const cpt_cost *cost, int64_t n, int64_t n_bkps, double pen, int64_t min_size) {
+	int64_t m = cpt_effective_min_size(cost, min_size);
+	int64_t *want = malloc(sizeof(int64_t) * (size_t)(n + 1));
+	int64_t n_want = n / 2 < m || n_bkps == 0 ? 1 : ref_binseg(cost, n, n_bkps, pen, m, want);
+	if (n / 2 < m || n_bkps == 0) {
+		want[0] = n;
+	}
+	cpt_bkps got;
+	char err[CPT_ERR_LEN];
+	int ok = cpt_binseg(cost, n, n_bkps, pen, min_size, NULL, &got, err) == 0 && got.count == n_want &&
+	         memcmp(got.pos, want, sizeof(int64_t) * (size_t)n_want) == 0;
+	cpt_bkps_free(&got);
+	free(want);
+	return ok;
+}
+
+// Every cost, random series with repeated values and periodic ones whose splits tie on gain (the
+// leftmost must win), stopping by penalty (low ones make many segments) and by n_bkps, min_size 1 to 3.
+static int test_binseg_heap(void) {
+	int checks = 0;
+	for (int iter = 0; iter < 40; iter++) {
+		cpt_cost_kind kind = (cpt_cost_kind)(iter % 4);
+		int64_t n = 20 + (int64_t)(uniform() * 600);
+		double *x = malloc(sizeof(double) * (size_t)n);
+		make_series(x, n, kind);
+		for (int64_t i = 0; iter >= 20 && i < n; i++) {
+			x[i] = (double)((i / 4) % 2) * 9; // blocks of 0 and 9: many splits with exactly the same gain
+		}
+		cpt_cost cost;
+		char err[CPT_ERR_LEN];
+		int created = cpt_cost_create(kind, x, n, &cost, err) == 0;
+		CHECK(created, "cost %d n=%lld: create failed: %s", kind, (long long)n, err);
+		for (int64_t min_size = 1; created && min_size <= 3; min_size++) {
+			const double pens[] = {0.0, 0.5, 3.0, 30.0};
+			for (int p = 0; p < 4; p++) {
+				CHECK(binseg_matches(&cost, n, -1, pens[p], min_size), "cost %d n=%lld min_size=%lld pen=%g: Binseg differs",
+				      kind, (long long)n, (long long)min_size, pens[p]);
+				checks++;
+			}
+			for (int64_t k = 1; k <= 40; k += 13) {
+				CHECK(binseg_matches(&cost, n, k, 0.0, min_size), "cost %d n=%lld min_size=%lld n_bkps=%lld: Binseg differs",
+				      kind, (long long)n, (long long)min_size, (long long)k);
+				checks++;
+			}
+		}
+		if (created) {
+			cpt_cost_destroy(&cost);
+		}
+		free(x);
+	}
+	return checks;
+}
+
+// The work limit bounds Binseg however many segments form: each split charges one unit besides its cost
+// evaluations, and those are at least one per segment rescanned. Splitting 600 points into 600 segments (a
+// negative penalty) therefore charges at least 599 split units plus 599 * 2 evaluations. The budget must
+// not change the segmentation.
 static int test_binseg_budget(void) {
 	int64_t n = 600;
 	double x[600];
@@ -650,9 +757,8 @@ static int test_binseg_budget(void) {
 		CHECK(cpt_binseg(&cost, n, -1, -1.0, 1, NULL, &without, err) == 0, "binseg: %s", err);
 		CHECK(with.count == n, "binseg with a negative penalty: %lld segments, wanted %lld", (long long)with.count,
 		      (long long)n);
-		CHECK(budget.n_evals >= n * (n - 1) / 2,
-		      "binseg charged %lld units for %lld splits; the segment scans alone are %lld", (long long)budget.n_evals,
-		      (long long)n - 1, (long long)(n * (n - 1) / 2));
+		CHECK(budget.n_evals >= 3 * (n - 1), "binseg charged %lld units for %lld splits", (long long)budget.n_evals,
+		      (long long)n - 1);
 		CHECK(with.count == without.count &&
 		          memcmp(with.pos, without.pos, sizeof(int64_t) * (size_t)with.count) == 0,
 		      "the budget changed Binseg's segmentation");
@@ -1050,6 +1156,7 @@ int main(void) {
 	checks += test_extreme_arguments();
 	checks += test_budgets();
 	checks += test_binseg_budget();
+	checks += test_binseg_heap();
 	checks += test_interrupts();
 	checks += test_invalid_arguments();
 	checks += test_l1_ranks();
