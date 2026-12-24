@@ -1,7 +1,9 @@
 -- Runtimes of single long series, for the README Performance section and docs/HISTORY.md.
 --
 --   make bench                  (bench/run_bench.py: loads the extension, runs every query marked
---                                "-- bench:" three times and prints the median as a Markdown table)
+--                                "-- bench:" three times and prints the median as a Markdown table;
+--                                on the venv's DuckDB, or on DuckDB 1.5.6 after `make test_compat` with
+--                                make bench BENCH_PYTHON=configure/venv-compat/bin/python3)
 --   duckdb -unsigned -c ".read bench/bench.sql"   after LOAD, with .timer on
 --
 -- PELT is linear in expectation when the number of change points grows with n (Killick et al. 2012,

@@ -102,8 +102,11 @@ joern_leaks:
 crap:
 	$(PYTHON_BIN) tools/crap/crap.py
 
+# On the venv's DuckDB (the latest release). For DuckDB 1.5.6, after `make test_compat`:
+#   make bench BENCH_PYTHON=configure/venv-compat/bin/python3
+BENCH_PYTHON ?= $(PYTHON_VENV_BIN)
 bench: release
-	$(PYTHON_VENV_BIN) bench/run_bench.py build/release/$(EXTENSION_NAME).duckdb_extension
+	$(BENCH_PYTHON) bench/run_bench.py build/release/$(EXTENSION_NAME).duckdb_extension
 
 clean: clean_build clean_cmake
 clean_all: clean clean_configure
