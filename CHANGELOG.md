@@ -32,6 +32,10 @@ Fixed:
 - Array sizes that do not fit in `size_t` fail as out of memory instead of wrapping. On 32-bit targets
   (wasm) `cpt_dynp` on 65,536 points with 65,535 change points could otherwise allocate a table too
   short for what it writes. `l1` checks that its whole index fits before allocating.
+- `cpt_max_evaluations` now bounds `cpt_binseg` however many segments it makes. Choosing each split
+  scans every segment, work that was not counted, so a low penalty on a long series ran far past the
+  limit (10⁵ points at penalty 0: 5.8 s, never stopped); it now stops at the limit (1.2 s). On DuckDB
+  2.0 a running Binseg also checks for an interrupt at every split.
 - Clearer error when `cpt_crops` gets a NULL `pen_min` or `pen_max`.
 
 Internal:
