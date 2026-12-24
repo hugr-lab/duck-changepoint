@@ -13,6 +13,24 @@ On the `v1.5.x` branch: the entries below were measured on `main`, built for Duc
 the same core since the port of hugr-lab/duck-changepoint#14 (everything but the interrupt hook, which
 the stable C API cannot provide). Commit hashes and PR numbers in the entries refer to `main`.
 
+## 2026-12-24: Binseg picks the next split from a heap (port of #32)
+
+Before: #29's build (`v1.5.x` at c24d203). After: the commit that adds this entry. DuckDB 1.5.6,
+`make bench`, median of 3, run one after the other on a busy machine (load average 26 falling to 13,
+so the rows this change does not touch read up to 40% faster in the second run). The change and its
+checks are described in main's entry for #32; results are identical (54/54 differential queries on
+1.5.6).
+
+| case | before | after |
+|---|---|---|
+| l2 Binseg, 1e5, penalty 0 (one segment per point) | 14.944 s | 0.035 s |
+| l1 Binseg, 1e5, penalty 0 (one segment per point) | 12.805 s | 0.353 s |
+| l2 Binseg, 1e6, 3 changes | 0.026 s | 0.017 s |
+| l1 Binseg, 1e6, 3 changes | 0.718 s | 0.421 s |
+
+At the default work limit, 10⁵ points at penalty 0 stopped at the limit after 1.32 s with #29; they
+now finish in 0.3 s (5.9 s before #29, when the scan was not counted).
+
 ## 2026-12-21: v1.5.x gets main's l1 speedups (port of #14)
 
 Before: 8f90cb7 (`v1.5.x`). After: the commit that adds this entry. DuckDB 1.5.6, `make bench`, median
