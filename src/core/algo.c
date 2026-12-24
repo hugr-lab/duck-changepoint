@@ -602,13 +602,17 @@ static int binseg_collect(const binseg_segment *segs, int64_t n_segs, cpt_bkps *
 	return 0;
 }
 
-// Split the segment with the largest gain until binseg_done says to stop or nothing can be split.
+// Split the segment with the largest gain until binseg_done says to stop or nothing can be split. Picking
+// a split scans every segment (and the split moves the ones after it), work that grows with the number of
+// segments rather than with cost evaluations: each split charges one unit per segment, so the work limit
+// also bounds a run that cuts a long series into very many segments.
 static int binseg_grow(const cpt_cost *cost, int64_t m, binseg_segment *segs, int64_t *n_segs, int64_t n_bkps,
                        double pen, cpt_budget *budget, char *err) {
 	int rc = 0;
 	int64_t best;
 	while (rc == 0 && (best = binseg_pick(segs, *n_segs)) >= 0 && !binseg_done(&segs[best], *n_segs, n_bkps, pen)) {
-		rc = binseg_split(cost, m, segs, n_segs, best, budget, err);
+		rc = cpt_budget_charge(budget, *n_segs, err);
+		rc = rc ? rc : binseg_split(cost, m, segs, n_segs, best, budget, err);
 	}
 	return rc;
 }
