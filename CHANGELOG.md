@@ -15,7 +15,7 @@ Faster with the `l1` cost, compared with the previous community build for DuckDB
 - `cpt_dynp`: 22% (1e4 points, 3 change points: 3.5 → 2.7 s).
 - `cpt_crops`: 34% on 1e4 points; CROPS shares evaluations between its two pending PELT runs.
 
-The other costs run at the same speed as before.
+The other costs run at the same speed as before, except `cpt_binseg` with many segments (see Fixed).
 
 New since 0.1.0:
 
@@ -28,13 +28,13 @@ Fixed:
 - Array sizes that do not fit in `size_t` fail as out of memory instead of wrapping. On 32-bit targets
   (wasm) `cpt_dynp` on 65,536 points with 65,535 change points could otherwise allocate a table too
   short for what it writes. `l1` checks that its whole index fits before allocating.
-- `cpt_max_evaluations` now bounds `cpt_binseg` however many segments it makes. Choosing each split
-  scans every segment, work that was not counted, so a low penalty on a long series ran far past the
-  limit (10⁵ points at penalty 0 finished after 5.5 s without the limit firing); it now stops at the
-  limit (after 1.3 s). On the stable C API a running call cannot be interrupted, so the limit is what
-  bounds it. Calls that make tens of thousands of segments reach the default limit sooner: on 10⁵
-  points, up to about 40,000 change points finish (before, any number did). Raise
-  `cpt_max_evaluations` (0 = no limit) to let a larger one finish.
+- `cpt_binseg` with a low penalty on a long series. Choosing each split scanned every segment, work
+  that grew with the square of the number of segments and that `cpt_max_evaluations` did not count, so
+  such a call ran far past the limit (10⁵ points at penalty 0 finished after 5.9 s without the limit
+  firing). Binseg now keeps its segments in a heap and picks each split from it, with the same results,
+  and counts one unit of the limit per split: the same call takes 0.3 s. `make bench`'s penalty-0 row
+  on 10⁵ points goes from 14.9 to 0.035 s (l1: 12.8 to 0.35 s; DuckDB 1.5.6, busy machine). On the
+  stable C API a running call cannot be interrupted, so the limit is what bounds it.
 - Clearer error when `cpt_crops` gets a NULL `pen_min` or `pen_max`.
 
 Internal:
