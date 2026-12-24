@@ -18,15 +18,17 @@ static void hull_free(cpt_hull *h) {
 }
 
 // Room for one more point at the back: compact a drained front first, then grow.
-static int hull_reserve(cpt_hull *h, char *err) {
+// Move the candidates to the front when the free space is all before them.
+static void hull_compact(cpt_hull *h) {
 	if (h->head > 0 && h->head + h->len >= h->cap) {
 		memmove(h->tau, h->tau + h->head, sizeof(int64_t) * (size_t)h->len);
 		memmove(h->v, h->v + h->head, sizeof(double) * (size_t)h->len);
 		h->head = 0;
 	}
-	if (h->len < h->cap) {
-		return 0;
-	}
+}
+
+// Double the capacity (8 to start with).
+static int hull_grow(cpt_hull *h, char *err) {
 	int64_t cap = h->cap ? h->cap * 2 : 8;
 	int64_t *tau = (int64_t *)cpt_realloc_array(h->tau, (size_t)cap, sizeof(int64_t));
 	if (tau) {
@@ -40,6 +42,11 @@ static int hull_reserve(cpt_hull *h, char *err) {
 	h->v = v;
 	h->cap = cap;
 	return 0;
+}
+
+static int hull_reserve(cpt_hull *h, char *err) {
+	hull_compact(h);
+	return h->len < h->cap ? 0 : hull_grow(h, err);
 }
 
 // Whether the last point stays a vertex of the lower hull when (tau, v) is added after it.
@@ -105,20 +112,33 @@ static int positive(double v) {
 	return v > 0 && is_finite(v);
 }
 
-static int check_params(double threshold, int64_t train, double mean, double sd, char *err) {
+static int check_threshold(double threshold, char *err) {
 	if (!positive(threshold)) {
 		snprintf(err, CPT_ERR_LEN, "threshold must be a finite number > 0, got %g", threshold);
 		return 1;
 	}
+	return 0;
+}
+
+static int check_train(int64_t train, char *err) {
 	if (train == 1 || train < 0) {
 		snprintf(err, CPT_ERR_LEN, "train must be 0 (baseline given) or >= 2, got %lld", (long long)train);
 		return 1;
 	}
+	return 0;
+}
+
+// A baseline is needed, and must be valid, only without training (train == 0).
+static int check_baseline(int64_t train, double mean, double sd, char *err) {
 	if (train == 0 && !(is_finite(mean) && positive(sd))) {
 		snprintf(err, CPT_ERR_LEN, "a given baseline needs a finite mean and a finite sd > 0");
 		return 1;
 	}
 	return 0;
+}
+
+static int check_params(double threshold, int64_t train, double mean, double sd, char *err) {
+	return check_threshold(threshold, err) || check_train(train, err) || check_baseline(train, mean, sd, err);
 }
 
 static int start_detection(cpt_online *d, char *err) {
@@ -317,10 +337,15 @@ int cpt_online_encode(const cpt_online *d, uint8_t **out, size_t *len, char *err
 
 // A decoded hull must be a valid candidate set: times strictly increasing within [0, k], ending at k,
 // values finite.
+// Candidate i: after the one before it, not after k, and a finite value.
+static int hull_entry_valid(const cpt_hull *h, int64_t i, int64_t k) {
+	int64_t prev = i == 0 ? -1 : h->tau[i - 1];
+	return h->tau[i] > prev && h->tau[i] <= k && is_finite(h->v[i]);
+}
+
 static int hull_valid(const cpt_hull *h, int64_t k) {
 	for (int64_t i = 0; i < h->len; i++) {
-		int64_t prev = i == 0 ? -1 : h->tau[i - 1];
-		if (h->tau[i] <= prev || h->tau[i] > k || !is_finite(h->v[i])) {
+		if (!hull_entry_valid(h, i, k)) {
 			return 0;
 		}
 	}
@@ -382,16 +407,18 @@ static int state_valid(const cpt_online *d) {
 }
 
 // Magic, version, then 6 integers, 7 doubles and the 2 hull lengths.
-static int take_header(cursor *c, int64_t ints[8], double reals[7]) {
+// The magic and the version, which must be this build's; non-zero otherwise.
+static int take_magic(cursor *c) {
 	char magic[4];
 	uint32_t version;
 	if (take(c, magic, 4) || take(c, &version, 4)) {
 		return 1;
 	}
-	if (memcmp(magic, CPT_ONLINE_MAGIC, 4) != 0 || version != CPT_ONLINE_VERSION) {
-		return 1;
-	}
-	return take(c, ints, 6 * sizeof(int64_t)) || take(c, reals, 7 * sizeof(double)) ||
+	return memcmp(magic, CPT_ONLINE_MAGIC, 4) != 0 || version != CPT_ONLINE_VERSION;
+}
+
+static int take_header(cursor *c, int64_t ints[8], double reals[7]) {
+	return take_magic(c) || take(c, ints, 6 * sizeof(int64_t)) || take(c, reals, 7 * sizeof(double)) ||
 	       take(c, &ints[6], 2 * sizeof(int64_t));
 }
 
@@ -401,18 +428,28 @@ static int invalid_state(cpt_online *d, char *err) {
 	return 1;
 }
 
+// The header was read and its training flag is 0 or 1.
+static int header_ok(cursor *c, int64_t ints[8], double reals[7]) {
+	return take_header(c, ints, reals) == 0 && ints[1] >= 0 && ints[1] <= 1;
+}
+
+// The up and down hulls, of the lengths the header gives.
+static int take_hulls(cursor *c, cpt_online *d, const int64_t ints[8], char *err) {
+	return take_hull(c, &d->up, ints[6], err) || take_hull(c, &d->down, ints[7], err);
+}
+
 int cpt_online_decode(const uint8_t *buf, size_t len, cpt_online *d, char *err) {
 	memset(d, 0, sizeof(*d));
 	cursor c = {(uint8_t *)buf, len};
 	int64_t ints[8];
 	double reals[7];
-	if (take_header(&c, ints, reals) || ints[1] < 0 || ints[1] > 1) {
+	if (!header_ok(&c, ints, reals)) {
 		return invalid_state(d, err);
 	}
 	*d = (cpt_online) {.threshold = reals[0], .train = ints[0], .mean = reals[1], .sd = reals[2],
 	                   .training = (int)ints[1], .n_train = ints[2], .train_mean = reals[3], .train_m2 = reals[4],
 	                   .n = ints[3], .t0 = ints[4], .k = ints[5], .s = reals[5], .statistic = reals[6]};
-	if (take_hull(&c, &d->up, ints[6], err) || take_hull(&c, &d->down, ints[7], err)) {
+	if (take_hulls(&c, d, ints, err)) {
 		cpt_online_free(d);
 		return 1;
 	}
