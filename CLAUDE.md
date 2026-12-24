@@ -56,7 +56,9 @@ Use `rtk` as a command prefix in this environment (see the user's global instruc
   through `cpt_malloc`/`cpt_calloc`/`cpt_realloc` so fault injection reaches the out-of-memory paths;
   arrays through `cpt_malloc_array` and friends, whose size products cannot wrap.
 - No mutable global or static state in src/: calls run concurrently on DuckDB's threads
-  (`make test_threads`, `test/sql/cpt_threads.test`).
+  (`make test_threads`, `test/sql/cpt_threads.test`). The one exception is the `thread_local` in
+  `src/cpp/cpt_query.cpp`, which hands a call its own query for the length of that call (the C API offers
+  no other way); do not keep a query anywhere else, least of all in bind data.
 - New loops must charge `cpt_budget` (see algo.c): the charge is where `cpt_max_evaluations` bounds
   the work and where a running call learns that its query was interrupted (`cpt_query.h`).
 - Without `OVERRIDE_GIT_DESCRIBE=v2.0.0` (set in the Makefile) a DuckDB 2.0 build is stamped with the

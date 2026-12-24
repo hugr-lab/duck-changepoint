@@ -13,7 +13,7 @@ OVERRIDE_GIT_DESCRIBE ?= v2.0.0
 # (provides: release, debug, reldebug, test_release, test_debug, wasm_*, format, clean, ...)
 include extension-ci-tools/makefiles/duckdb_extension.Makefile
 
-.PHONY: test_core test_threads compare_ruptures check_optimality leak_check joern_leaks crap bench help
+.PHONY: test_core test_threads compare_ruptures check_optimality check_query_context leak_check joern_leaks crap bench help
 
 EXTENSION_BINARY := build/release/extension/$(EXT_NAME)/$(EXT_NAME).duckdb_extension
 CORE_SOURCES := src/core/cost.c src/core/cost_l1.c src/core/algo.c src/core/online.c
@@ -24,6 +24,11 @@ PYTHON := uv run --quiet --no-project --python 3.12 --with duckdb==2.0.0 --with 
 # Not part of `make test`: cross-checks against ruptures and unpruned Optimal Partitioning.
 compare_ruptures: release
 	$(PYTHON) --with ruptures==1.1.10 python -I test/python/compare_ruptures.py $(EXTENSION_BINARY)
+
+# Not part of `make test`: an interrupt or a closed connection must not reach a cpt_* call that another
+# connection runs through a shared index (Guard Malloc on macOS turns a use of freed memory into a crash).
+check_query_context: release
+	$(PYTHON) python -I test/python/check_query_context.py $(EXTENSION_BINARY)
 
 check_optimality: release
 	$(PYTHON) python -I test/python/check_optimality.py $(EXTENSION_BINARY)

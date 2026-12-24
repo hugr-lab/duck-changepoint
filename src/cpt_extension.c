@@ -28,10 +28,11 @@ bool cpt_register_settings(duckdb_connection connection) {
 	return ok;
 }
 
-// What a bind captures for the query: the work limit and the query itself, for interrupts.
+// What a bind captures: the work limit. Not the query: DuckDB can keep a bound expression longer than the
+// query that bound it (an index over a cpt_* expression) and run it in other queries, so the query to
+// check for interrupts is taken for each call (cpt_running_query).
 typedef struct {
 	int64_t max_evals;
-	void *query; // cpt_query.h
 } bind_data;
 
 static void *copy_bind_data(void *data) {
@@ -51,7 +52,7 @@ static int64_t max_evaluations(duckdb_client_context context) {
 	return max_evals;
 }
 
-// Bind: capture cpt_max_evaluations and the query.
+// Bind: capture cpt_max_evaluations.
 static void BindBudget(duckdb_bind_info info) {
 	bind_data *data = (bind_data *)malloc(sizeof(bind_data));
 	if (!data) {
@@ -61,18 +62,18 @@ static void BindBudget(duckdb_bind_info info) {
 	duckdb_client_context context = NULL;
 	duckdb_scalar_function_get_client_context(info, &context);
 	data->max_evals = max_evaluations(context);
-	data->query = cpt_query_context(context);
 	duckdb_destroy_client_context(&context);
 	duckdb_scalar_function_set_bind_data(info, data, free);
 	duckdb_scalar_function_set_bind_data_copy(info, copy_bind_data);
 }
 
+// The work limit from the bind, and the query this call runs in (NULL without one, as when an index over a
+// cpt_* expression is built: then only the work limit bounds the call).
 cpt_budget cpt_function_budget(duckdb_function_info info) {
-	cpt_budget budget = {CPT_MAX_EVALUATIONS_DEFAULT, 0, cpt_query_interrupted, NULL};
+	cpt_budget budget = {CPT_MAX_EVALUATIONS_DEFAULT, 0, cpt_query_interrupted, cpt_running_query()};
 	bind_data *data = (bind_data *)duckdb_scalar_function_get_bind_data(info);
 	if (data) {
 		budget.max_evals = data->max_evals;
-		budget.interrupt_ctx = data->query;
 	}
 	return budget;
 }
@@ -123,6 +124,7 @@ bool cpt_add_overload(duckdb_scalar_function_set set, const char *name, duckdb_l
 	duckdb_scalar_function_set_return_type(f, ret);
 	duckdb_scalar_function_set_function(f, fn);
 	duckdb_scalar_function_set_bind(f, BindBudget);
+	cpt_wrap_running_query(f);
 	// NULL arguments mean "use the default" for optional parameters, so the callback sees them.
 	duckdb_scalar_function_set_special_handling(f);
 	bool ok = duckdb_add_scalar_function_to_set(set, f) == DuckDBSuccess;
