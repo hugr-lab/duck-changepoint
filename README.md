@@ -373,12 +373,14 @@ before/after timings are in [docs/HISTORY.md](docs/HISTORY.md).
 | l1 PELT, 1e5, segments of 600 | 0.504 s | 152 |
 | l1 PELT, 1e6, segments of 600 | 7.057 s | 1516 |
 | l1 PELT, 1e5, 3 changes | 5.083 s | 4 |
-| l2 FPOP, 1e5, segments of 600 | 0.010 s ² | 152 |
-| l2 FPOP, 1e6, segments of 600 | 0.091 s ² | 1516 |
-| l2 FPOP, 1e5, 3 changes | 0.012 s ² | 4 |
-| l2 FPOP, 1e6, 3 changes | 0.119 s ² | 4 |
+| l2 FPOP, 1e5, segments of 600 | 0.010 s ³ | 152 |
+| l2 FPOP, 1e6, segments of 600 | 0.091 s ³ | 1516 |
+| l2 FPOP, 1e5, 3 changes | 0.012 s ³ | 4 |
+| l2 FPOP, 1e6, 3 changes | 0.119 s ³ | 4 |
 | l2 Binseg, 1e6, 3 changes | 0.015 s | 4 |
 | l1 Binseg, 1e6, 3 changes | 0.309 s | 4 |
+| l2 Binseg, 1e5, penalty 0 (one segment per point) | 0.035 s ² | 100000 |
+| l1 Binseg, 1e5, penalty 0 (one segment per point) | 0.353 s ² | 100000 |
 | l2 Dynp, 1e4, 3 change points | 0.211 s | 4 |
 | l1 Dynp, 1e4, 3 change points | 2.705 s | 4 |
 | l2 CROPS, 1e5, segments of 600, β from 2 ln n to 20 ln n | 1.169 s | 6 segmentations |
@@ -387,7 +389,10 @@ before/after timings are in [docs/HISTORY.md](docs/HISTORY.md).
 ¹ The bench run read 2.78 s. Run alone, alternating with the previous build (2.22 s in the same bench),
 both builds take the same time (docs/HISTORY.md), so 2.2 s.
 
-² `cpt_fpop` is new, measured in a later run (load average 4–7) in which the l2 PELT rows took 0.078 s,
+² Added with the Binseg split heap (docs/HISTORY.md) and measured on a busy machine (load average
+13–26), so slower than the other rows would be. Before the heap these took 14.9 s and 12.8 s.
+
+³ `cpt_fpop` is new, measured in a later run (load average 4–7) in which the l2 PELT rows took 0.078 s,
 0.786 s and 2.209 s.
 
 PELT runs in linear expected time when the number of change points grows with n. With only a few
@@ -408,8 +413,7 @@ SET cpt_max_evaluations = 1000000000;   -- default; 0 = no limit
 
 The unit is one segment cost evaluation. An `l1` evaluation counts log₂ n units and a `normal`
 evaluation counts 2, so the limit means roughly the same time for every cost. Binseg also counts one
-unit per segment for every split it makes (choosing the split scans every segment), so the limit holds
-when a low penalty cuts a long series into very many segments. At the default, a call
+unit for every split it makes. At the default, a call
 stops after about 2–3 s on a laptop with an error that says why. PELT on 200,000 points with a single
 change would otherwise take about 25 s (l2) or several minutes (l1). The 1e6-point benchmark above uses
 about 3.8 × 10⁸ units. The limit applies to PELT, Binseg, Dynp and to a whole CROPS sweep.
