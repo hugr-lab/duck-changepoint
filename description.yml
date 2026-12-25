@@ -1,7 +1,7 @@
 extension:
   name: cpt
-  description: Offline change point detection (PELT, binary segmentation, dynamic programming, CROPS)
-  version: 0.1.0
+  description: Change point detection, offline (PELT, binary segmentation, dynamic programming, CROPS) and online
+  version: 0.2.0
   language: C
   build: cmake
   license: MIT
