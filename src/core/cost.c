@@ -179,13 +179,15 @@ static double poisson_root_above(double c) {
 	return u;
 }
 
-// For S = 0 the cost is 2 len lambda, minimal (0) at lambda = 0.
+// For S = 0 the cost is 2 len lambda, minimal (0) at lambda = 0, and the set is every lambda up to
+// slack / (2 len). It starts at -inf, not 0: the line of candidates runs over every lambda, and a lower
+// end at 0 would leave each newer candidate the single point 0, keeping all of them live in a run of zeros.
 static void poisson_level_set(void *ctx, int64_t a, int64_t b, double slack, double *lo, double *hi) {
 	const prefix_ctx *c = (const prefix_ctx *)ctx;
 	double s = c->s1[b] - c->s1[a];
 	double len = (double)(b - a);
 	if (s <= 0) {
-		*lo = 0;
+		*lo = -INFINITY;
 		*hi = slack / (2 * len) * (1 + 1e-12);
 		return;
 	}

@@ -250,20 +250,16 @@ static void make_tied(double *x, int64_t n, int variant, int64_t seg) {
 	}
 }
 
-// Functional pruning keeps few candidates inside long segments, where PELT keeps nearly all: on 20,000
-// points with 3 changes FPOP does under a twentieth of PELT's work (measured: about 1/600).
-static int fpop_prunes(void) {
-	int64_t n = 20000;
-	double *x = malloc(sizeof(double) * (size_t)n);
-	for (int64_t i = 0; i < n; i++) {
-		x[i] = (double)(i / 5000 % 2) * 3 + normal();
-	}
+// Functional pruning keeps few candidates inside long segments, where PELT keeps nearly all: FPOP must do
+// under a twentieth of PELT's work on 20,000 points with 3 changes (l2, measured about 1/600) and on
+// 20,000 poisson zeros, where every sum is 0.
+static int fpop_prunes_on(cpt_cost_kind kind, const double *x, int64_t n, const char *what) {
 	char err[CPT_ERR_LEN];
 	cpt_cost cost;
 	cpt_bkps b = {NULL, 0};
 	cpt_budget pelt = {0, 0, NULL, NULL}, fpop = {0, 0, NULL, NULL};
 	cpt_penalty bic = cpt_penalty_named(CPT_PEN_BIC, n, 1);
-	int ok = cpt_cost_create(CPT_COST_L2, x, n, &cost, err) == 0;
+	int ok = cpt_cost_create(kind, x, n, &cost, err) == 0;
 	if (ok) {
 		ok = cpt_pelt(&cost, n, bic, 1, &pelt, &b, err) == 0;
 		cpt_bkps_free(&b);
@@ -271,10 +267,22 @@ static int fpop_prunes(void) {
 		cpt_bkps_free(&b);
 		cpt_cost_destroy(&cost);
 	}
-	CHECK(ok && fpop.n_evals * 20 < pelt.n_evals, "fpop work %lld, pelt %lld: no functional pruning (%s)",
+	CHECK(ok && fpop.n_evals * 20 < pelt.n_evals, "%s: fpop work %lld, pelt %lld: no functional pruning (%s)", what,
 	      (long long)fpop.n_evals, (long long)pelt.n_evals, ok ? "" : err);
-	free(x);
 	return 1;
+}
+
+static int fpop_prunes(void) {
+	int64_t n = 20000;
+	double *x = malloc(sizeof(double) * (size_t)n);
+	for (int64_t i = 0; i < n; i++) {
+		x[i] = (double)(i / 5000 % 2) * 3 + normal();
+	}
+	int checks = fpop_prunes_on(CPT_COST_L2, x, n, "l2, 3 changes");
+	memset(x, 0, sizeof(double) * (size_t)n);
+	checks += fpop_prunes_on(CPT_COST_POISSON, x, n, "poisson zeros");
+	free(x);
+	return checks;
 }
 
 static int test_fpop(void) {
