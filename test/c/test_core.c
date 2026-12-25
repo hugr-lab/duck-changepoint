@@ -4,6 +4,8 @@
 // Checks:
 //   - every cost's eval() against a naive O(len) evaluation
 //   - PELT equals unpruned Optimal Partitioning (all costs, min_size 1..6, value penalty and MBIC)
+//   - FPOP (l2, poisson) returns PELT's segmentation exactly, also on series full of ties, and rejects
+//     other costs and MBIC
 //   - Dynp equals an exhaustive search for small n
 //   - every algorithm returns valid segmentations (increasing, ends at n, segments >= min_size)
 //   - n_bkps and min_size at the int64 limit neither overflow nor crash
@@ -207,6 +209,106 @@ static int test_extreme_arguments(void) {
 	return checks;
 }
 
+// FPOP returns exactly PELT's segmentation (min_size 1), whose penalised cost is OP's. With exact_ties,
+// several segmentations are optimal (penalty 0 on constant runs) and FPOP need only return one of them.
+static int fpop_matches(const cpt_cost *cost, int64_t n, cpt_penalty pen, const char *what, int exact_ties) {
+	char err[CPT_ERR_LEN];
+	cpt_bkps p = {NULL, 0}, f = {NULL, 0};
+	int ok = cpt_pelt(cost, n, pen, 1, NULL, &p, err) == 0 && cpt_fpop(cost, n, pen, NULL, &f, err) == 0;
+	CHECK(ok, "%s fpop: %s", what, err);
+	int same = ok && p.count == f.count && memcmp(p.pos, f.pos, sizeof(int64_t) * (size_t)p.count) == 0;
+	CHECK(same || exact_ties, "%s n=%lld beta=%g: FPOP %lld segments, PELT %lld", what, (long long)n, pen.beta, (long long)f.count,
+	      (long long)p.count);
+	if (ok && n >= 1) {
+		check_valid(&f, n, 1, "fpop");
+		double got = penalised(cost, &f, pen), best = optimal_partitioning(cost, n, pen, 1);
+		CHECK(got <= best + 1e-9 * (1 + fabs(best)), "%s n=%lld: FPOP %.12g > OP %.12g", what, (long long)n, got, best);
+	}
+	cpt_bkps_free(&p);
+	cpt_bkps_free(&f);
+	return 1;
+}
+
+// Longer series, many of them made of ties: small integers (l2 and poisson), constant runs, all zeros.
+// With a penalty > 0 FPOP must still give PELT's segmentation; at penalty 0 an optimal one.
+static void make_tied(double *x, int64_t n, int variant, int64_t seg) {
+	for (int64_t i = 0; i < n; i++) {
+		double level = (double)(((i / seg) * 7) % 5);
+		switch (variant) {
+		case 0:
+			x[i] = level + floor(uniform() * 3);
+			break;
+		case 1:
+			x[i] = level;
+			break;
+		case 2:
+			x[i] = 0;
+			break;
+		default:
+			x[i] = floor(level * uniform() * 3);
+		}
+	}
+}
+
+// Functional pruning keeps few candidates inside long segments, where PELT keeps nearly all: FPOP must do
+// under a twentieth of PELT's work on 20,000 points with 3 changes (l2, measured about 1/600) and on
+// 20,000 poisson zeros, where every sum is 0.
+static int fpop_prunes_on(cpt_cost_kind kind, const double *x, int64_t n, const char *what) {
+	char err[CPT_ERR_LEN];
+	cpt_cost cost;
+	cpt_bkps b = {NULL, 0};
+	cpt_budget pelt = {0, 0, NULL, NULL}, fpop = {0, 0, NULL, NULL};
+	cpt_penalty bic = cpt_penalty_named(CPT_PEN_BIC, n, 1);
+	int ok = cpt_cost_create(kind, x, n, &cost, err) == 0;
+	if (ok) {
+		ok = cpt_pelt(&cost, n, bic, 1, &pelt, &b, err) == 0;
+		cpt_bkps_free(&b);
+		ok = ok && cpt_fpop(&cost, n, bic, &fpop, &b, err) == 0;
+		cpt_bkps_free(&b);
+		cpt_cost_destroy(&cost);
+	}
+	CHECK(ok && fpop.n_evals * 20 < pelt.n_evals, "%s: fpop work %lld, pelt %lld: no functional pruning (%s)", what,
+	      (long long)fpop.n_evals, (long long)pelt.n_evals, ok ? "" : err);
+	return 1;
+}
+
+static int fpop_prunes(void) {
+	int64_t n = 20000;
+	double *x = malloc(sizeof(double) * (size_t)n);
+	for (int64_t i = 0; i < n; i++) {
+		x[i] = (double)(i / 5000 % 2) * 3 + normal();
+	}
+	int checks = fpop_prunes_on(CPT_COST_L2, x, n, "l2, 3 changes");
+	memset(x, 0, sizeof(double) * (size_t)n);
+	checks += fpop_prunes_on(CPT_COST_POISSON, x, n, "poisson zeros");
+	free(x);
+	return checks;
+}
+
+static int test_fpop(void) {
+	int checks = fpop_prunes();
+	char err[CPT_ERR_LEN];
+	for (int iter = 0; iter < 160; iter++) {
+		int64_t n = 2 + (int64_t)(uniform() * 600);
+		double *x = malloc(sizeof(double) * (size_t)n);
+		make_tied(x, n, iter % 4, 1 + (int64_t)(uniform() * 90));
+		for (int kind = 0; kind < 3; kind += 2) {
+			cpt_cost cost;
+			if (cpt_cost_create((cpt_cost_kind)kind, x, n, &cost, err)) {
+				CHECK(0, "fpop series: %s", err);
+				continue;
+			}
+			double betas[] = {0, 0.5, 2 * log((double)n), 40};
+			for (int b = 0; b < 4; b++) {
+				checks += fpop_matches(&cost, n, (cpt_penalty) {betas[b], 0}, cost.name, betas[b] == 0);
+			}
+			cpt_cost_destroy(&cost);
+		}
+		free(x);
+	}
+	return checks;
+}
+
 // Every algorithm on one cost, stopping at the first error. Results are freed; returns the error code.
 static int run_all(cpt_cost_kind kind, const double *x, int64_t n, cpt_budget *budget, char *err) {
 	cpt_cost cost;
@@ -221,6 +323,10 @@ static int run_all(cpt_cost_kind kind, const double *x, int64_t n, cpt_budget *b
 	cpt_bkps_free(&b);
 	if (rc == 0) {
 		rc = cpt_pelt(&cost, n, mbic, 1, budget, &b, err);
+		cpt_bkps_free(&b);
+	}
+	if (rc == 0 && cost.level_set) {
+		rc = cpt_fpop(&cost, n, bic, budget, &b, err);
 		cpt_bkps_free(&b);
 	}
 	if (rc == 0) {
@@ -758,6 +864,18 @@ static int test_invalid_arguments(void) {
 		checks++;
 		cpt_cost_destroy(&cost);
 	}
+	for (int kind = 0; kind < 4; kind++) {
+		if (cpt_cost_create((cpt_cost_kind)kind, x, 8, &cost, err) == 0) {
+			int has = kind == CPT_COST_L2 || kind == CPT_COST_POISSON;
+			cpt_penalty mbic = cpt_penalty_named(CPT_PEN_MBIC, 8, 1), bic = cpt_penalty_named(CPT_PEN_BIC, 8, 1);
+			CHECK(has ? (cpt_fpop(&cost, 8, mbic, NULL, &b, err) == 1 && strstr(err, "mbic"))
+			          : (cpt_fpop(&cost, 8, bic, NULL, &b, err) == 1 && strstr(err, "supports 'l2' and 'poisson'")),
+			      "fpop: cost %d accepted %s", kind, has ? "mbic" : "without a level set");
+			CHECK(b.pos == NULL && b.count == 0, "fpop: output not cleared on error");
+			checks++;
+			cpt_cost_destroy(&cost);
+		}
+	}
 	CHECK(cpt_penalty_parse("SIC", 3) == CPT_PEN_BIC && cpt_penalty_parse("hqc", 3) == -1, "penalty names");
 	checks++;
 	return checks;
@@ -1095,6 +1213,9 @@ int main(void) {
 				cpt_bkps_free(&b);
 				checks++;
 			}
+			if (min_size == 1 && cost.level_set) {
+				checks += fpop_matches(&cost, n, pens[0], names[kind], 0);
+			}
 			cpt_bkps b;
 			CHECK(cpt_binseg(&cost, n, -1, pens[0].beta, min_size, NULL, &b, err) == 0, "binseg: %s", err);
 			check_valid(&b, n, m, "binseg");
@@ -1123,6 +1244,7 @@ int main(void) {
 		free(x);
 	}
 	checks += test_extreme_arguments();
+	checks += test_fpop();
 	checks += test_budgets();
 	checks += test_binseg_budget();
 	checks += test_binseg_heap();

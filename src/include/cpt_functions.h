@@ -25,6 +25,7 @@ cpt_budget cpt_function_budget(duckdb_function_info info);
 void cpt_report_error(duckdb_function_info info, const char *function, int rc, const char *err);
 
 bool cpt_register_pelt(duckdb_connection connection);
+bool cpt_register_fpop(duckdb_connection connection);
 bool cpt_register_binseg(duckdb_connection connection);
 bool cpt_register_dynp(duckdb_connection connection);
 bool cpt_register_crops(duckdb_connection connection);

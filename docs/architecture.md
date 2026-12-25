@@ -32,6 +32,7 @@ typedef struct cpt_cost {
     double (*eval)(void *ctx, int64_t a, int64_t b);   // segment [a, b)
     void (*eval_to)(void *ctx, const int64_t *a, int64_t count, int64_t b, double *out); // optional batch
     void (*eval_from)(void *ctx, int64_t a, const int64_t *b, int64_t count, double *out); // and its twin
+    void (*level_set)(void *ctx, int64_t a, int64_t b, double slack, double *lo, double *hi); // optional, FPOP
     int n_params;                                      // for BIC / MBIC / AIC
     double K;                                          // Theorem 3.1 pruning constant
     int64_t min_len;                                   // 2 for 'normal'
@@ -51,7 +52,9 @@ To add a cost:
    b[j])`, bit for bit, if evaluating several segments with a common end or start together is faster.
    PELT uses `eval_to` for the candidates of a step, Dynp for the starts of the last segment, and
    Binseg both for the split points; l1 has them.
-4. Add a naive evaluation to `test/c/test_core.c` and to `test/python/check_optimality.py`.
+4. Optionally `level_set`, for `cpt_fpop`: an interval of segment parameters μ containing every μ with
+   C_μ(a, b) − C(a, b) ≤ slack, never narrower (l2 and poisson have it; see docs/algorithms.md).
+5. Add a naive evaluation to `test/c/test_core.c` and to `test/python/check_optimality.py`.
 
 ## DuckDB C API usage
 

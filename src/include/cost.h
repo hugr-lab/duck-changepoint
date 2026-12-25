@@ -22,6 +22,11 @@ typedef struct cpt_cost {
 	void (*eval_to)(void *ctx, const int64_t *a, int64_t count, int64_t b, double *out);
 	// The same for segments with a common start: out[j] = eval(a, b[j]). NULL when eval_to is.
 	void (*eval_from)(void *ctx, int64_t a, const int64_t *b, int64_t count, double *out);
+	// Optional, for functional pruning (cpt_fpop): an interval [lo, hi] of segment parameters mu holding
+	// every mu with C_mu(a, b) - C(a, b) <= slack, where C_mu is the cost of [a, b) with its parameter
+	// fixed at mu and C(a, b) the minimum over mu. It may be wider than that set, never narrower. Costs
+	// with one parameter and a convex C_mu provide it (l2, poisson); NULL otherwise. slack >= 0.
+	void (*level_set)(void *ctx, int64_t a, int64_t b, double slack, double *lo, double *hi);
 	// Number of parameters estimated per segment (used by BIC/MBIC/AIC).
 	int n_params;
 	// Pruning constant of Killick et al. (2012) Theorem 3.1: C(a,s) + C(s,b) + K <= C(a,b).

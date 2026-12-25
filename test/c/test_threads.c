@@ -20,7 +20,7 @@
 
 #define N_SERIES 48
 #define N_THREADS 8
-#define N_ALGOS 6
+#define N_ALGOS 7
 
 typedef struct {
 	const double *x;
@@ -33,8 +33,8 @@ static cpt_bkps reference[N_SERIES][N_ALGOS];
 
 // The work a cpt_* call does on one series; algo selects function and cost.
 static int run(int algo, const series *s, cpt_bkps *out, char *err) {
-	static const cpt_cost_kind kinds[N_ALGOS] = {CPT_COST_L2,     CPT_COST_NORMAL, CPT_COST_L1,
-	                                             CPT_COST_POISSON, CPT_COST_L2,     CPT_COST_L2};
+	static const cpt_cost_kind kinds[N_ALGOS] = {CPT_COST_L2, CPT_COST_NORMAL, CPT_COST_L1, CPT_COST_POISSON,
+	                                             CPT_COST_L2, CPT_COST_L2,     CPT_COST_L2};
 	cpt_cost cost;
 	if (cpt_cost_create(kinds[algo], s->x, s->n, &cost, err)) {
 		return 1;
@@ -50,6 +50,9 @@ static int run(int algo, const series *s, cpt_bkps *out, char *err) {
 		break;
 	case 4:
 		rc = cpt_binseg(&cost, s->n, 3, 0, 2, &budget, out, err);
+		break;
+	case 6:
+		rc = cpt_fpop(&cost, s->n, cpt_penalty_named(CPT_PEN_BIC, s->n, cost.n_params), &budget, out, err);
 		break;
 	case 5: {
 		// CROPS: flatten to the concatenated segment ends of all entries
