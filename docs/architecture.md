@@ -87,8 +87,8 @@ To add a cost:
 - **Work limit and interrupts.** Every overload has a bind callback that reads the
   `cpt_max_evaluations` setting (registered with `duckdb_register_config_option`) and keeps the query
   (`cpt_query.h`: the `ClientContext` behind the C API's client context). The algorithms count weighted
-  cost evaluations in a `cpt_budget` and charge it once per outer step. Binseg also charges one unit per segment
-  for each split, for the scan that picks it. The charge returns
+  cost evaluations in a `cpt_budget` and charge it once per outer step. Binseg also charges one unit for each split,
+  for the heap work that picks it. The charge returns
   `CPT_BUDGET_EXCEEDED` when the limit is passed and `CPT_INTERRUPTED` when the query has been
   interrupted, so a running call stops within one step of Ctrl-C or `con.interrupt()`, and every later
   series of the same vector stops at its first step (#2).

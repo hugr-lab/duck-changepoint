@@ -26,6 +26,45 @@ Core only, quiet machine: poisson 1e5 with 3 changes 5.09 s (PELT) against 0.10 
 600 points 0.32 s against 0.10 s. A first version kept one interval per candidate (the intersection of
 its level sets) instead of pieces; it kept about 30 times more candidates (l2 1e5, 3 changes: 0.13 s)
 and was slower than PELT for poisson with frequent changes.
+## 2026-12-24: Binseg picks the next split from a heap
+
+Before: 51ad585 (#28). After: the commit that adds this entry.
+
+Binseg chose each split by scanning every segment for the largest gain, so K splits cost O(K²) on
+top of the cost evaluations: with a low penalty, 1e5 points split into 1e5 segments took 17 s, nearly
+all of it in that scan. The splittable segments now sit in a max-heap ordered by gain, then by start,
+which gives the same choice as the leftmost-first scan, ties included (test_core compares every result
+with the old scan, with tie-heavy series). Segments are appended rather than inserted in position
+order, and the ends are sorted once at the end. The heap holds one index per segment, 8 bytes per
+point at most. Binseg now charges `cpt_budget` one unit per split instead of one per segment, so a
+low-penalty run on a long series reaches the work limit later than with #28.
+
+Core-only runs, median of 3: l2 1e5 at penalty 0, 8.29 → 0.127 s; l2 3e5, 63.5 → 0.75 s; l1 1e5,
+8.40 → 1.48 s. Few splits (penalty 30, or 3 change points on 1e6) are unchanged. The bench gains two
+rows, Binseg at penalty 0.
+
+Both runs below were taken one after the other on a busy machine (load average 30–60, against 3–7 for
+the other entries), so every row is about twice as slow as in those entries; compare the columns with
+each other only. The other rows run code this change does not touch; their differences, up to 18%
+(l1 Dynp), come from the load.
+
+| case | before | after |
+|---|---|---|
+| l2 PELT, 1e4, segments of 600 | 0.017 s | 0.017 s |
+| l2 PELT, 1e5, segments of 600 | 0.207 s | 0.136 s |
+| l2 PELT, 1e6, segments of 600 | 1.851 s | 1.520 s |
+| l2 PELT, 1e5, 3 changes | 4.636 s | 4.311 s |
+| l1 PELT, 1e5, segments of 600 | 1.087 s | 1.135 s |
+| l1 PELT, 1e6, segments of 600 | 16.769 s | 16.214 s |
+| l1 PELT, 1e5, 3 changes | 13.141 s | 13.077 s |
+| l2 Binseg, 1e6, 3 changes | 0.036 s | 0.029 s |
+| l1 Binseg, 1e6, 3 changes | 1.093 s | 1.001 s |
+| l2 Binseg, 1e5, penalty 0 (one segment per point) | 17.360 s | 0.065 s |
+| l1 Binseg, 1e5, penalty 0 (one segment per point) | 15.773 s | 1.258 s |
+| l2 Dynp, 1e4, 3 change points | 0.413 s | 0.416 s |
+| l1 Dynp, 1e4, 3 change points | 6.798 s | 8.025 s |
+| l2 CROPS, 1e5, segments of 600, β from 2 ln n to 20 ln n | 2.182 s | 2.355 s |
+| l1 CROPS, 1e4, segments of 600, β from 2 ln n to 20 ln n | 0.529 s | 0.509 s |
 
 ## 2026-12-20: CROPS shares cost evaluations between its two pending PELT runs (l1)
 

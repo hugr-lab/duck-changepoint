@@ -813,15 +813,64 @@ static int binseg_best_split(const cpt_cost *cost, int64_t m, binseg_segment *se
 	return budget_charge(budget, cost, 1 + 2 * (seg->b - seg->a - 2 * m + 1), err);
 }
 
-// The splittable segment with the largest gain (the leftmost on ties), or -1.
-static int64_t binseg_pick(const binseg_segment *segs, int64_t n_segs) {
-	int64_t best = -1;
-	for (int64_t i = 0; i < n_segs; i++) {
-		if (segs[i].split >= 0 && (best < 0 || segs[i].gain > segs[best].gain)) {
-			best = i;
-		}
+// The splittable segments, as a binary max-heap of their indices in segs. The top is the one with the
+// largest gain, the leftmost (smallest start) on equal gains: the segment a scan in position order would
+// pick. Segments never overlap, so their starts differ. A split pops one and pushes up to two, so picking
+// costs O(log K) for K segments instead of a scan over all of them.
+typedef struct {
+	int64_t *idx;
+	int64_t count;
+} binseg_heap;
+
+// Whether segment i comes before segment j: a larger gain, or the same gain further left.
+static int binseg_before(const binseg_segment *segs, int64_t i, int64_t j) {
+	return segs[i].gain > segs[j].gain || (segs[i].gain == segs[j].gain && segs[i].a < segs[j].a);
+}
+
+static void binseg_heap_swap(binseg_heap *h, int64_t x, int64_t y) {
+	int64_t t = h->idx[x];
+	h->idx[x] = h->idx[y];
+	h->idx[y] = t;
+}
+
+static void binseg_heap_up(binseg_heap *h, const binseg_segment *segs, int64_t at) {
+	while (at > 0 && binseg_before(segs, h->idx[at], h->idx[(at - 1) / 2])) {
+		binseg_heap_swap(h, at, (at - 1) / 2);
+		at = (at - 1) / 2;
 	}
-	return best;
+}
+
+// The child of at that should be above it, or -1.
+static int64_t binseg_heap_child(const binseg_heap *h, const binseg_segment *segs, int64_t at) {
+	int64_t c = 2 * at + 1;
+	if (c >= h->count) {
+		return -1;
+	}
+	if (c + 1 < h->count && binseg_before(segs, h->idx[c + 1], h->idx[c])) {
+		c++;
+	}
+	return binseg_before(segs, h->idx[c], h->idx[at]) ? c : -1;
+}
+
+static void binseg_heap_down(binseg_heap *h, const binseg_segment *segs, int64_t at) {
+	int64_t c;
+	while ((c = binseg_heap_child(h, segs, at)) >= 0) {
+		binseg_heap_swap(h, at, c);
+		at = c;
+	}
+}
+
+// Add segment i if it can be split.
+static void binseg_heap_push(binseg_heap *h, const binseg_segment *segs, int64_t i) {
+	if (segs[i].split >= 0) {
+		h->idx[h->count++] = i;
+		binseg_heap_up(h, segs, h->count - 1);
+	}
+}
+
+static void binseg_heap_pop(binseg_heap *h, const binseg_segment *segs) {
+	h->idx[0] = h->idx[--h->count];
+	binseg_heap_down(h, segs, 0);
 }
 
 // Stop after n_bkps splits (n_bkps >= 0), or once the best gain is not above the penalty.
@@ -829,18 +878,29 @@ static int binseg_done(const binseg_segment *best, int64_t n_segs, int64_t n_bkp
 	return n_bkps >= 0 ? n_segs - 1 >= n_bkps : !(best->gain > pen);
 }
 
-// Split segment i at its best split; the two halves are rescanned for their own best split.
+// Split segment i at its best split: it keeps the left half, the right half is appended (segments are not
+// in position order). Both are rescanned for their own best split and pushed if they can be split.
 static int binseg_split(const cpt_cost *cost, int64_t m, binseg_segment *segs, int64_t *n_segs, int64_t i,
-                        cpt_budget *budget, char *err) {
-	memmove(&segs[i + 2], &segs[i + 1], sizeof(binseg_segment) * (size_t)(*n_segs - i - 1));
+                        binseg_heap *h, cpt_budget *budget, char *err) {
+	int64_t j = (*n_segs)++;
 	int64_t s = segs[i].split;
-	segs[i + 1] = (binseg_segment) {s, segs[i].b, -1, -INFINITY};
+	segs[j] = (binseg_segment) {s, segs[i].b, -1, -INFINITY};
 	segs[i].b = s;
-	(*n_segs)++;
 	int rc = binseg_best_split(cost, m, &segs[i], budget, err);
-	return rc ? rc : binseg_best_split(cost, m, &segs[i + 1], budget, err);
+	rc = rc ? rc : binseg_best_split(cost, m, &segs[j], budget, err);
+	if (rc == 0) {
+		binseg_heap_push(h, segs, i);
+		binseg_heap_push(h, segs, j);
+	}
+	return rc;
 }
 
+static int cmp_int64(const void *pa, const void *pb) {
+	int64_t a = *(const int64_t *)pa, b = *(const int64_t *)pb;
+	return (a > b) - (a < b);
+}
+
+// The segment ends in increasing order.
 static int binseg_collect(const binseg_segment *segs, int64_t n_segs, cpt_bkps *out, char *err) {
 	if (bkps_alloc(out, n_segs, err)) {
 		return 1;
@@ -848,22 +908,36 @@ static int binseg_collect(const binseg_segment *segs, int64_t n_segs, cpt_bkps *
 	for (int64_t i = 0; i < n_segs; i++) {
 		out->pos[i] = segs[i].b;
 	}
+	qsort(out->pos, (size_t)n_segs, sizeof(int64_t), cmp_int64);
 	return 0;
 }
 
-// Split the segment with the largest gain until binseg_done says to stop or nothing can be split. Picking
-// a split scans every segment (and the split moves the ones after it), work that grows with the number of
-// segments rather than with cost evaluations: each split charges one unit per segment, so the work limit
-// also bounds a run that cuts a long series into very many segments.
-static int binseg_grow(const cpt_cost *cost, int64_t m, binseg_segment *segs, int64_t *n_segs, int64_t n_bkps,
-                       double pen, cpt_budget *budget, char *err) {
+// Split the segment at the top of the heap until binseg_done says to stop or nothing can be split. Besides
+// its cost evaluations, each split charges one unit for its own bookkeeping (O(log K) heap work), which is
+// also where a running call learns that its query was interrupted.
+static int binseg_grow(const cpt_cost *cost, int64_t m, binseg_segment *segs, int64_t *n_segs, binseg_heap *h,
+                       int64_t n_bkps, double pen, cpt_budget *budget, char *err) {
 	int rc = 0;
-	int64_t best;
-	while (rc == 0 && (best = binseg_pick(segs, *n_segs)) >= 0 && !binseg_done(&segs[best], *n_segs, n_bkps, pen)) {
-		rc = cpt_budget_charge(budget, *n_segs, err);
-		rc = rc ? rc : binseg_split(cost, m, segs, n_segs, best, budget, err);
+	while (rc == 0 && h->count > 0 && !binseg_done(&segs[h->idx[0]], *n_segs, n_bkps, pen)) {
+		int64_t best = h->idx[0];
+		binseg_heap_pop(h, segs);
+		rc = cpt_budget_charge(budget, 1, err);
+		rc = rc ? rc : binseg_split(cost, m, segs, n_segs, best, h, budget, err);
 	}
 	return rc;
+}
+
+// The segments and the heap, both for at most n / m + 1 segments.
+static int binseg_alloc(binseg_segment **segs, binseg_heap *h, int64_t n, int64_t m, char *err) {
+	*segs = (binseg_segment *)cpt_malloc_array((size_t)(n / m + 1), sizeof(binseg_segment));
+	h->idx = (int64_t *)cpt_malloc_array((size_t)(n / m + 1), sizeof(int64_t));
+	h->count = 0;
+	if (!*segs || !h->idx) {
+		free(*segs);
+		free(h->idx);
+		return out_of_memory(err, "the segment list");
+	}
+	return 0;
 }
 
 int cpt_binseg(const cpt_cost *cost, int64_t n, int64_t n_bkps, double pen, int64_t min_size, cpt_budget *budget,
@@ -874,21 +948,24 @@ int cpt_binseg(const cpt_cost *cost, int64_t n, int64_t n_bkps, double pen, int6
 	if (n / 2 < m || n_bkps == 0) {
 		return bkps_single(n, out, err);
 	}
-	// Segments are kept in position order; at most n / m of them can exist.
-	binseg_segment *segs = (binseg_segment *)cpt_malloc_array((size_t)(n / m + 1), sizeof(binseg_segment));
-	if (!segs) {
-		return out_of_memory(err, "the segment list");
+	// At most n / m segments can exist.
+	binseg_segment *segs;
+	binseg_heap h;
+	if (binseg_alloc(&segs, &h, n, m, err)) {
+		return 1;
 	}
 	int64_t n_segs = 1;
 	segs[0] = (binseg_segment) {0, n, -1, -INFINITY};
 	int rc = binseg_best_split(cost, m, &segs[0], budget, err);
 	if (rc == 0) {
-		rc = binseg_grow(cost, m, segs, &n_segs, n_bkps, pen, budget, err);
+		binseg_heap_push(&h, segs, 0);
+		rc = binseg_grow(cost, m, segs, &n_segs, &h, n_bkps, pen, budget, err);
 	}
 	if (rc == 0) {
 		rc = binseg_collect(segs, n_segs, out, err);
 	}
 	free(segs);
+	free(h.idx);
 	return rc;
 }
 
