@@ -91,8 +91,8 @@ To add a cost:
   `ExpressionState` (none while DuckDB updates an index over a `cpt_*` expression, at commit: then only the
   work limit applies, the one in effect when the index's expression was bound) and hands it to the C
   code through a `thread_local` for exactly that call. The algorithms count weighted
-  cost evaluations in a `cpt_budget` and charge it once per outer step. Binseg also charges one unit per
-  segment for each split, for the scan that picks it. The charge returns
+  cost evaluations in a `cpt_budget` and charge it once per outer step. Binseg also charges one unit for
+  each split, for the heap work that picks it. The charge returns
   `CPT_BUDGET_EXCEEDED` when the limit is passed and `CPT_INTERRUPTED` when the query has been
   interrupted, so a running call stops within one step of Ctrl-C or `con.interrupt()`, and every later
   series of the same vector stops at its first step (#2).

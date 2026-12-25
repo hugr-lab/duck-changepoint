@@ -73,9 +73,12 @@ C(a, b) − C(a, s) − C(s, b), and split it. Stop after `n_bkps` splits or whe
 larger than the penalty, whichever was requested.
 
 Each segment caches its best split, so a split rescans only the two new halves. That is O(n log n)
-cost evaluations for balanced splits. Ties go to the smallest s and the leftmost segment, matching
-ruptures' `Binseg` with `jump=1`. The search is approximate: it may miss the optimum, and it may run
-out of admissible splits before reaching `n_bkps`.
+cost evaluations for balanced splits, and O(n²) when splits peel off one point at a time. The splittable
+segments sit in a max-heap ordered by gain, then by start, so picking the next split costs O(log K) for
+K segments; segments are appended rather than kept in position order, and the ends are sorted once at
+the end. Ties go to the smallest s and the leftmost segment, matching ruptures' `Binseg` with `jump=1`.
+The search is approximate: it may miss the optimum, and it may run out of admissible splits before
+reaching `n_bkps`.
 
 ## Dynamic programming (`cpt_dynp`)
 

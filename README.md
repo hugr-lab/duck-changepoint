@@ -405,10 +405,16 @@ previous commit; [docs/HISTORY.md](docs/HISTORY.md) keeps every change.
 | l1 PELT, 1e5, 3 changes | 5.108 s | 5.129 s | 4 |
 | l2 Binseg, 1e6, 3 changes | 0.016 s | 0.016 s | 4 |
 | l1 Binseg, 1e6, 3 changes | 0.347 s | 0.343 s | 4 |
+| l2 Binseg, 1e5, penalty 0 (one segment per point)¹ | 17.360 s | 0.065 s | 100000 |
+| l1 Binseg, 1e5, penalty 0 (one segment per point)¹ | 15.773 s | 1.258 s | 100000 |
 | l2 Dynp, 1e4, 3 change points | 0.195 s | 0.196 s | 4 |
 | l1 Dynp, 1e4, 3 change points | 2.561 s | 2.555 s | 4 |
 | l2 CROPS, 1e5, segments of 600, β from 2 ln n to 20 ln n | 1.150 s | 1.161 s | 6 segmentations |
 | l1 CROPS, 1e4, segments of 600, β from 2 ln n to 20 ln n | 0.259 s | 0.247 s | 5 segmentations |
+
+¹ Binseg's split choice moved from a scan of every segment to a heap (before: 51ad585, #28). Both
+columns were measured together on a busy machine (load average 30–60), where the other rows ran about
+twice as slow as above; that change touches no other row.
 
 Peak memory for one series of 1e6 points is about 55 MB with l2 and 285 MB with l1, whose wavelet
 matrix keeps ⌈log₂ n⌉ levels of 12 bytes per point.
@@ -444,8 +450,7 @@ SET cpt_max_evaluations = 1000000000;   -- default; 0 = no limit
 
 The unit is one segment cost evaluation. An `l1` evaluation counts log₂ n units and a `normal`
 evaluation counts 2, so the limit means roughly the same time for every cost. Binseg also counts one
-unit per segment for every split it makes (choosing the split scans every segment), so the limit holds
-when a low penalty cuts a long series into very many segments. At the default, a call
+unit for every split it makes. At the default, a call
 stops after about 2–3 s on a laptop with an error that says why. PELT on 200,000 points with a single
 change would otherwise take about 25 s (l2) or several minutes (l1). The 1e6-point benchmark above uses
 about 3.8 × 10⁸ units. The limit applies to PELT, Binseg, Dynp and to a whole CROPS sweep, and it is per
