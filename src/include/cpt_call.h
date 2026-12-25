@@ -37,5 +37,9 @@ typedef int (*cpt_bkps_algorithm)(duckdb_data_chunk input, idx_t row, const cpt_
 void cpt_execute_bkps(duckdb_function_info info, duckdb_data_chunk input, duckdb_vector output, const char *name,
                       cpt_arg_layout layout, cpt_bkps_algorithm algorithm);
 
+// The penalty argument at column col: a DOUBLE value, 'bic' / 'mbic' / 'aic', or NULL / absent for BIC
+// (for a cost with p parameters per segment, on n points).
+int cpt_arg_penalty(duckdb_data_chunk input, idx_t col, idx_t row, int64_t n, int p, cpt_penalty *pen, char *err);
+
 // A penalty must be a finite number >= 0.
 int cpt_check_penalty(double pen, const char *what, char *err);

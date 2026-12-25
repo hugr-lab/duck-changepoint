@@ -4,7 +4,7 @@
 |---|---|---|---|
 | SQL logic tests | `make test_release` (`make test_debug`) | yes | `test/sql/*.test` in DuckDB's unittest: results, errors, NULL/empty handling, overloads, GROUP BY, synthetic series |
 | DuckDB 1.5.x | `make test_compat` on the `v1.5.x` branch | there | the same SQL tests with DuckDB 1.5.6, on the stable C API build |
-| Core C tests | `make test_core` | yes (CI) | `test/c/test_core.c` under ASan + UBSan (with clang also `unsigned-integer-overflow`; every check aborts): costs vs naive formulas, PELT vs Optimal Partitioning, Dynp vs exhaustive search, valid segmentations, l1 ranks vs a qsort by (value, position), batch `eval_to`/`eval_from` vs `eval` bit for bit, Binseg and Dynp with and without them, CROPS vs the sequential search bit for bit |
+| Core C tests | `make test_core` | yes (CI) | `test/c/test_core.c` under ASan + UBSan (with clang also `unsigned-integer-overflow`; every check aborts): costs vs naive formulas, PELT vs Optimal Partitioning, FPOP vs PELT (also on tie-heavy series) and its pruning, Dynp vs exhaustive search, valid segmentations, l1 ranks vs a qsort by (value, position), batch `eval_to`/`eval_from` vs `eval` bit for bit, Binseg and Dynp with and without them, CROPS vs the sequential search bit for bit |
 | Concurrency (core) | `make test_threads` | yes (CI) | `test/c/test_threads.c` under ThreadSanitizer: 8 threads run every algorithm on series from one shared buffer and match a single-threaded reference |
 | ruptures cross-check | `make compare_ruptures` | manual | 200 random series: PELT (l2, l1), Binseg (pen, n_bkps), Dynp |
 | Optimality | `make check_optimality` | manual | PELT vs unpruned O(n²) Optimal Partitioning, all costs, min_size 1–5, value penalties and MBIC |
@@ -21,6 +21,7 @@
 |---|---|
 | `cpt_basic.test` | load, empty/NULL, argument errors, overloads, constant vectors, 3000 groups |
 | `cpt_pelt.test` | synthetic mean, variance, Poisson and outlier series; min_size; GROUP BY |
+| `cpt_fpop.test` | FPOP = PELT on the mean series and 40 integer series (l2, poisson); hand-worked splits; rejected costs, MBIC, bad input |
 | `cpt_binseg_dynp.test` | binseg = dynp = truth on separable series; stopping rules; dynp ≤ binseg cost |
 | `cpt_crops.test` | sweep covers PELT, ordering, reproducibility, min_size |
 | `cpt_segment_stats.test` | statistics, README examples for labelling rows |
