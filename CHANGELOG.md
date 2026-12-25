@@ -20,6 +20,11 @@ The other costs run at the same speed as before, except `cpt_binseg` with many s
 
 New since 0.1.0:
 
+- `cpt_fpop(series [, cost [, penalty]])`: PELT's segmentation (min_size 1) with functional pruning
+  (FPOP, Maidstone et al. 2017), for the `l2` and `poisson` costs and `bic`, `aic` or a numeric penalty.
+  It stays fast where PELT approaches O(n²): l2 on 1e5 points with 3 changes takes 0.008 s against 3.3 s
+  for `cpt_pelt`, and 1e6 points with 3 changes 0.09 s. At penalty 0, where a constant run can be split anywhere at no
+  cost, it may return another of the equally optimal segmentations. `cpt_pelt` is unchanged.
 - Online change detection: `cpt_online_new`, `cpt_online_update` and `cpt_online` (FOCuS0, exact
   Page-CUSUM over every change size, O(log n) per point). The detector state is a BLOB value that can
   live in a table; feeding in any batches gives the same alarms as one backtest. See docs/online.md.
@@ -52,6 +57,7 @@ Internal:
 - Every C and C++ function has CRAP < 10 (`make crap`, checked in CI).
 - Out-of-memory paths are tested by fault injection in `test_core`, and checked for leaks.
 - `make test_core` with clang adds `-fsanitize=unsigned-integer-overflow`.
+- Costs can provide a `level_set` hook (used by `cpt_fpop`); l2 and poisson do.
 - `make bench` covers PELT, Binseg, Dynp and CROPS and reports medians of 3; performance changes are
   recorded in docs/HISTORY.md.
 
