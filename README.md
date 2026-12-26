@@ -90,13 +90,23 @@ Defaults: `cost = 'l2'`, `penalty = NULL` (BIC), `min_size = 1`.
 PELT (Killick, Fearnhead & Eckley 2012). `penalty` is a number β ≥ 0, or one of `'bic'`, `'mbic'` or
 `'aic'` (case-insensitive). `NULL` means BIC.
 
-**`cpt_fpop`**: the same segmentation as `cpt_pelt` with `min_size = 1`, found with functional pruning
-(FPOP, Maidstone, Hocking, Rigaill & Fearnhead 2017). It costs the same evaluations as PELT and prunes
-far more candidates inside long segments, so it stays fast where PELT approaches O(n²): 0.008 s against
-3.3 s for l2 on 1e5 points with 3 changes, in the same run. Costs `'l2'` and `'poisson'` only, penalties `'bic'`,
-`'aic'` or a number (`'mbic'` charges segment lengths, which functional pruning cannot use), and no
-`min_size`. At penalty 0 a constant run can be split anywhere at no cost; then FPOP may return
-another of the equally optimal segmentations.
+**`cpt_fpop`**: optimal partitioning with `min_size = 1` and functional pruning (FPOP, Maidstone,
+Hocking, Rigaill & Fearnhead 2017). It uses the same cost evaluations as PELT and prunes far more
+candidates inside long segments, so it stays fast where PELT approaches O(n²): 0.008 s against 3.3 s
+for l2 on 1e5 points with 3 changes, in the same run (`cpt_max_evaluations = 0`; at the default limit
+`cpt_pelt` stops with the work-limit error there). On a noise-free ramp it can be slower than PELT.
+Costs `'l2'` and `'poisson'` only, penalties `'bic'`, `'aic'` or a number (`'mbic'` charges segment
+lengths, which functional pruning cannot use), and no `min_size`.
+
+It usually returns `cpt_pelt`'s segmentation, with two exceptions:
+
+- At penalty 0 a constant run can be split anywhere at no cost; FPOP may return another of the equally
+  optimal segmentations.
+- On series whose values span many orders of magnitude (an outlier near 1e9 among values near 1), the
+  prefix-sum costs both functions use lose most of their digits, and FPOP can drop the candidate PELT
+  picks: on a 31-point series with one value of 999,999,999, `cpt_pelt` returns `[3, 4, 7, 8, 31]` and
+  `cpt_fpop` `[3, 4, 7, 8, 12, 31]`. Neither result is then reliably optimal; rescale or remove such
+  values first.
 
 **`cpt_binseg`**: greedy binary segmentation. Pass `n_bkps` to stop after that many splits, or
 `penalty` to stop once the best split gains no more than the penalty. Passing both is an error.
