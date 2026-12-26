@@ -9,6 +9,36 @@ of 3 (one series per query) before and after, on the same machine, and the setup
 
 Timings on a shared laptop vary by a few percent between runs; differences below about 5% are noise.
 
+## 2026-12-26: DuckDB 2.0.1
+
+Not a change to the extension: `main` moves from DuckDB 2.0.0 to 2.0.1, the version the community
+pipeline builds. `make bench`, median of 3, two rounds alternating between the versions (load average
+3–7). Every row is within noise; the one outlier (l1 PELT 1e6, 10.7 s in round 2) reran at 7.23 s
+(2.0.0) and 7.30 s (2.0.1), medians of three alternating runs. Peak memory of one call, 1e6 points: the
+same on both (l2 PELT about 22 MB above the series, l1 PELT about 260 MB).
+
+| case | 2.0.0 (rounds 1 / 2) | 2.0.1 (rounds 1 / 2) |
+|---|---|---|
+| l2 PELT, 1e4, segments of 600 | 0.008 s / 0.008 s | 0.008 s / 0.008 s |
+| l2 PELT, 1e5, segments of 600 | 0.079 s / 0.078 s | 0.079 s / 0.079 s |
+| l2 PELT, 1e6, segments of 600 | 0.809 s / 0.809 s | 0.807 s / 0.809 s |
+| l2 PELT, 1e5, 3 changes | 2.225 s / 2.225 s | 2.262 s / 2.231 s |
+| l1 PELT, 1e5, segments of 600 | 0.567 s / 0.527 s | 0.534 s / 0.584 s |
+| l1 PELT, 1e6, segments of 600 | 7.300 s / 7.287 s | 7.278 s / 10.701 s |
+| l1 PELT, 1e5, 3 changes | 5.236 s / 5.163 s | 5.237 s / 5.466 s |
+| l2 FPOP, 1e5, segments of 600 | 0.007 s / 0.007 s | 0.007 s / 0.007 s |
+| l2 FPOP, 1e6, segments of 600 | 0.066 s / 0.066 s | 0.065 s / 0.067 s |
+| l2 FPOP, 1e5, 3 changes | 0.008 s / 0.008 s | 0.008 s / 0.009 s |
+| l2 FPOP, 1e6, 3 changes | 0.090 s / 0.091 s | 0.090 s / 0.099 s |
+| l2 Binseg, 1e6, 3 changes | 0.016 s / 0.016 s | 0.016 s / 0.017 s |
+| l1 Binseg, 1e6, 3 changes | 0.383 s / 0.382 s | 0.378 s / 0.446 s |
+| l2 Binseg, 1e5, penalty 0 (one segment per point) | 0.033 s / 0.031 s | 0.031 s / 0.033 s |
+| l1 Binseg, 1e5, penalty 0 (one segment per point) | 0.349 s / 0.285 s | 0.272 s / 0.287 s |
+| l2 Dynp, 1e4, 3 change points | 0.219 s / 0.212 s | 0.212 s / 0.213 s |
+| l1 Dynp, 1e4, 3 change points | 2.632 s / 2.658 s | 2.615 s / 2.685 s |
+| l2 CROPS, 1e5, segments of 600, penalties 2 ln n to 20 ln n | 1.169 s / 1.170 s | 1.179 s / 1.231 s |
+| l1 CROPS, 1e4, segments of 600, penalties 2 ln n to 20 ln n | 0.252 s / 0.249 s | 0.266 s / 0.251 s |
+
 ## 2026-12-24: cpt_fpop, functional pruning for l2 and poisson
 
 A new function, not a change to an existing one: `cpt_pelt` and every other row are unchanged. FPOP

@@ -5,7 +5,7 @@ Guidance for coding agents working in this repository.
 ## What this is
 
 `cpt`: a DuckDB loadable extension for offline change point detection (PELT, Binseg, Dynp, CROPS
-over l2 / normal / poisson / l1 costs). For DuckDB 2.0.0 as a C++ extension built with DuckDB (the
+over l2 / normal / poisson / l1 costs). For DuckDB 2.0.1 as a C++ extension built with DuckDB (the
 `duckdb` submodule); the numerical core and the SQL functions are C11, registered through DuckDB's C API
 from the C++ entry point in `src/cpp/`. The stable C API build for DuckDB 1.5.x lives on the `v1.5.x`
 branch; fixes that matter there go to both branches.
@@ -59,7 +59,7 @@ Use `rtk` as a command prefix in this environment (see the user's global instruc
   (`make test_threads`, `test/sql/cpt_threads.test`).
 - New loops must charge `cpt_budget` (see algo.c): the charge is where `cpt_max_evaluations` bounds
   the work and where a running call learns that its query was interrupted (`cpt_query.h`).
-- Without `OVERRIDE_GIT_DESCRIBE=v2.0.0` (set in the Makefile) a DuckDB 2.0 build is stamped with the
+- Without `OVERRIDE_GIT_DESCRIBE=v2.0.1` (set in the Makefile) a DuckDB 2.0 build is stamped with the
   commit hash, and the binary refuses to load into the released DuckDB.
 - Expected values in tests must be derived from the model, not copied from output. Several tests
   carry the arithmetic in a comment.
