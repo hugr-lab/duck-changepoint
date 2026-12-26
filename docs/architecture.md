@@ -35,6 +35,7 @@ typedef struct cpt_cost {
     double (*eval)(void *ctx, int64_t a, int64_t b);   // segment [a, b)
     void (*eval_to)(void *ctx, const int64_t *a, int64_t count, int64_t b, double *out); // optional batch
     void (*eval_from)(void *ctx, int64_t a, const int64_t *b, int64_t count, double *out); // and its twin
+    void (*level_set)(void *ctx, int64_t a, int64_t b, double slack, double *lo, double *hi); // optional, FPOP
     int n_params;                                      // for BIC / MBIC / AIC
     double K;                                          // Theorem 3.1 pruning constant
     int64_t min_len;                                   // 2 for 'normal'
@@ -54,7 +55,9 @@ To add a cost:
    b[j])`, bit for bit, if evaluating several segments with a common end or start together is faster.
    PELT uses `eval_to` for the candidates of a step, Dynp for the starts of the last segment, and
    Binseg both for the split points; l1 has them.
-4. Add a naive evaluation to `test/c/test_core.c` and to `test/python/check_optimality.py`.
+4. Optionally `level_set`, for `cpt_fpop`: an interval of segment parameters μ containing every μ with
+   C_μ(a, b) − C(a, b) ≤ slack, never narrower (l2 and poisson have it; see docs/algorithms.md).
+5. Add a naive evaluation to `test/c/test_core.c` and to `test/python/check_optimality.py`.
 
 ## DuckDB API usage
 
@@ -84,7 +87,8 @@ To add a cost:
 - **Work limit and interrupts.** Every overload has a bind callback that reads the
   `cpt_max_evaluations` setting (registered with `duckdb_register_config_option`) and keeps the query
   (`cpt_query.h`: the `ClientContext` behind the C API's client context). The algorithms count weighted
-  cost evaluations in a `cpt_budget` and charge it once per outer step. The charge returns
+  cost evaluations in a `cpt_budget` and charge it once per outer step. Binseg also charges one unit for each split,
+  for the heap work that picks it. The charge returns
   `CPT_BUDGET_EXCEEDED` when the limit is passed and `CPT_INTERRUPTED` when the query has been
   interrupted, so a running call stops within one step of Ctrl-C or `con.interrupt()`, and every later
   series of the same vector stops at its first step (#2).

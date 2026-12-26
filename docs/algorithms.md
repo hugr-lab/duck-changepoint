@@ -47,23 +47,57 @@ possible UB (the optimum itself) and the best of block sizes 2 to 4096: 99.6% of
 remain for l2 (1e5 points, 3 changes) and 98.3% for l1, with identical results. The rule only bites in
 the last ~β² steps.
 
-**Functional pruning is not used.** FPOP (Maidstone, Hocking, Rigaill & Fearnhead 2017) keeps, for
-each candidate, the range of segment means for which it is optimal, and drops it once that range is
-empty. With few changes that makes the search about O(n log n). It finds an optimal segmentation, but
-not always the same one: it evaluates costs through quadratic pieces instead of prefix sums, so
-values differ in the last bits and exact or near ties can resolve differently. It also exists only for
-costs with a one-parameter functional form (l2, poisson; l1 with piecewise-linear pieces). cpt keeps
-PELT's results bit for bit, so it does not switch.
+**Functional pruning is a separate function.** FPOP (Maidstone, Hocking, Rigaill & Fearnhead 2017)
+keeps, for each candidate, the range of segment means for which it is optimal, and drops it once that
+range is empty. With few changes that makes the search about O(n log n). `cpt_pelt` does not switch to
+it; `cpt_fpop` (below) is FPOP for l2 and poisson, with PELT's cost evaluations, so it returns PELT's
+segmentation.
 
 **What to use instead.**
 
-- `cpt_binseg` is O(n log n) whatever the number of changes (16 ms for l2 and 0.4 s for l1 on 1e6
-  points with 3 changes). It is greedy: each split is the best one given the earlier ones, so it can
+- `cpt_binseg` is O(n log n) for balanced splits, whatever the number of changes (16 ms for l2 and
+  0.4 s for l1 on 1e6 points with 3 changes). Very unbalanced splits, such as one point split off at a
+  time, cost O(n²) (see Binary segmentation below). It is greedy: each split is the best one given the earlier ones, so it can
   miss the optimum when changes are close together or partly cancel. With a known number of changes,
   `cpt_binseg(xs, cost, n_bkps)` is the usual choice.
 - For an optimal answer, cpt_pelt's run time is O(n²) evaluations, bounded by `cpt_max_evaluations`
   (see the README): about 2 s for l2 and 5 s for l1 on 1e5 points with 3 changes, and roughly 100 times that at
   1e6.
+
+## FPOP (`cpt_fpop`)
+
+Optimal partitioning with min_size 1, the recursion of PELT above, with functional pruning. Fixing the
+last segment's parameter μ (its mean for l2, its rate for poisson), candidate s costs at step t
+
+    q_s(μ) = F(s) + β + C_μ(s, t),
+
+and F(t) + β is the minimum of all q_s over μ. Every q_s gains the same C_μ(t, t + 1) at the next step,
+so the order of the candidates at each μ never changes: only the new candidate t, constant at
+F(t) + β, enters. The line of μ is kept as pieces, each owned by the candidate that is smallest there.
+At step t each piece shrinks to where its owner stays at or below F(t) + β, the cost's *level set*
+
+    { μ : C_μ(s, t) − C(s, t) ≤ F(t) − F(s) − C(s, t) },
+
+and the rest goes to t. A candidate that owns no piece is smaller nowhere, and never wins again.
+
+- **Same values as PELT.** F(t) is still the minimum over the live candidates of F(s) + C(s, t) + β,
+  with the prefix-sum costs PELT uses, the first smallest winning. The level sets only decide which
+  candidates stay live. The slack F(t) − F(s) − C(s, t) is PELT's pruning test, so FPOP keeps a
+  subset of PELT's candidates, and the winner at t is smallest at its own mean at every earlier step,
+  so it is always kept. `test_core` checks that FPOP returns PELT's segmentation, also on integer series full of
+  ties, and the penalised cost of unpruned Optimal Partitioning.
+- **Exact ties.** When two candidates are equal at one μ, the piece holding it goes to one of them. At
+  penalty 0 inside a constant run, every split is free and many segmentations are optimal; PELT's
+  choice then falls to rounding noise in the costs, and FPOP may return another optimum.
+- **Level sets.** l2: C_μ − C = len (μ − mean)², an interval around the mean. poisson: with u = λ / mean,
+  C_λ − C = 2 S (u − 1 − ln u), whose two roots Newton's method approaches from outside the set. Both
+  are widened by a few ulps, so that rounding never narrows a set and prunes a candidate that could
+  still win.
+- **Costs and penalties.** Only costs with one parameter and a convex C_μ have such level sets (l2,
+  poisson); `normal` has two parameters and l1's are piecewise. MBIC adds ln(t − s), which differs
+  between candidates, so the order at each μ would change; it is refused.
+- **Work.** One evaluation and one level set per live candidate and step, and one unit per piece: on
+  1e5 points with 3 changes about 2e6 units against PELT's 1.2e9.
 
 ## Binary segmentation (`cpt_binseg`)
 
@@ -72,9 +106,12 @@ C(a, b) − C(a, s) − C(s, b), and split it. Stop after `n_bkps` splits or whe
 larger than the penalty, whichever was requested.
 
 Each segment caches its best split, so a split rescans only the two new halves. That is O(n log n)
-cost evaluations for balanced splits. Ties go to the smallest s and the leftmost segment, matching
-ruptures' `Binseg` with `jump=1`. The search is approximate: it may miss the optimum, and it may run
-out of admissible splits before reaching `n_bkps`.
+cost evaluations for balanced splits, and O(n²) when splits peel off one point at a time. The splittable
+segments sit in a max-heap ordered by gain, then by start, so picking the next split costs O(log K) for
+K segments; segments are appended rather than kept in position order, and the ends are sorted once at
+the end. Ties go to the smallest s and the leftmost segment, matching ruptures' `Binseg` with `jump=1`.
+The search is approximate: it may miss the optimum, and it may run out of admissible splits before
+reaching `n_bkps`.
 
 ## Dynamic programming (`cpt_dynp`)
 

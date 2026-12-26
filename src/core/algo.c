@@ -174,6 +174,18 @@ static void pelt_ws_free(pelt_ws *w) {
 #define CPT_ALWAYS_INLINE inline __attribute__((always_inline))
 #endif
 
+static CPT_ALWAYS_INLINE int pelt_ws_complete(const pelt_ws *w) {
+	return w->F && w->prev && w->R && w->dead_from && w->vals;
+}
+
+// F[0] = -beta, the rest INFINITY until computed.
+static CPT_ALWAYS_INLINE void pelt_ws_init_F(pelt_ws *w, int64_t n, double beta) {
+	w->F[0] = -beta;
+	for (int64_t t = 1; t <= n; t++) {
+		w->F[t] = INFINITY;
+	}
+}
+
 static CPT_ALWAYS_INLINE int pelt_ws_alloc(pelt_ws *w, int64_t n, double beta, char *err) {
 	size_t n1 = (size_t)n + 1;
 	w->F = (double *)cpt_malloc_array(n1, sizeof(double));
@@ -182,14 +194,11 @@ static CPT_ALWAYS_INLINE int pelt_ws_alloc(pelt_ws *w, int64_t n, double beta, c
 	w->dead_from = (int64_t *)cpt_malloc_array(n1, sizeof(int64_t));
 	w->vals = (double *)cpt_malloc_array(n1, sizeof(double));
 	w->n_r = 0;
-	if (!w->F || !w->prev || !w->R || !w->dead_from || !w->vals) {
+	if (!pelt_ws_complete(w)) {
 		pelt_ws_free(w);
 		return out_of_memory(err, "the PELT workspace");
 	}
-	w->F[0] = -beta;
-	for (int64_t t = 1; t <= n; t++) {
-		w->F[t] = INFINITY;
-	}
+	pelt_ws_init_F(w, n, beta);
 	return 0;
 }
 
@@ -316,6 +325,255 @@ int cpt_pelt(const cpt_cost *cost, int64_t n, cpt_penalty pen, int64_t min_size,
 	return rc;
 }
 
+//===--------------------------------------------------------------------===//
+// FPOP: functional pruning (Maidstone, Hocking, Rigaill & Fearnhead 2017)
+//===--------------------------------------------------------------------===//
+
+// Optimal partitioning with min_size 1, as cpt_pelt computes it: F[t] = min over live s of F[s] + C(s, t)
+// + beta, the first smallest winning, so F and prev are PELT's whenever the winner is live. Only which
+// candidates stay live differs. As a function of the last segment's parameter mu, candidate s at step t
+// costs q_s(mu) = F[s] + beta + C_mu(s, t). Every q_s gains the same C_mu(t, t + 1) at the next step, so
+// their order at each mu never changes; only the new candidate t, constant at F[t] + beta, enters. The
+// line of mu is therefore split into pieces, each owned by the candidate that is smallest there. At step
+// t a piece shrinks to where its owner stays at or below F[t] + beta (the cost's level set for slack
+// F[t] - F[s] - C(s, t)), the rest goes to t, and a candidate that owns no piece can never be smallest
+// again (its slack is also PELT's test, so FPOP keeps a subset of PELT's candidates). The winner at t is
+// smallest at its own mean, so it keeps the piece holding that mean at every earlier step: it is live.
+// When two candidates tie exactly at one mu, the piece holding it goes to one of them. At penalty 0 that
+// happens inside constant runs, where every split is free and many segmentations are optimal: PELT's
+// "first smallest" then falls to rounding noise in the costs, and FPOP may return another optimum.
+
+typedef struct {
+	double *lo;
+	double *hi;
+	int64_t *owner;
+	int64_t count;
+	int64_t cap;
+} fpop_pieces;
+
+// cand[0..n_cand) are the live candidates in increasing order, vals[j] = F[cand[j]] + C(cand[j], t).
+// set_lo / set_hi: each candidate's level set at the current step; seen[s] = the last step s owned a piece.
+typedef struct {
+	double *F;
+	int64_t *prev;
+	int64_t *cand;
+	double *vals;
+	double *set_lo;
+	double *set_hi;
+	int64_t *seen;
+	int64_t n_cand;
+	fpop_pieces cur;
+	fpop_pieces next;
+} fpop_ws;
+
+static void fpop_pieces_free(fpop_pieces *p) {
+	free(p->lo);
+	free(p->hi);
+	free(p->owner);
+}
+
+// Room for cap pieces; whether all three arrays could grow.
+static int fpop_pieces_reserve(fpop_pieces *p, int64_t cap) {
+	if (cap <= p->cap) {
+		return 1;
+	}
+	double *lo = (double *)cpt_realloc_array(p->lo, (size_t)cap, sizeof(double));
+	p->lo = lo ? lo : p->lo;
+	double *hi = (double *)cpt_realloc_array(p->hi, (size_t)cap, sizeof(double));
+	p->hi = hi ? hi : p->hi;
+	int64_t *owner = (int64_t *)cpt_realloc_array(p->owner, (size_t)cap, sizeof(int64_t));
+	p->owner = owner ? owner : p->owner;
+	if (!lo || !hi || !owner) {
+		return 0;
+	}
+	p->cap = cap;
+	return 1;
+}
+
+// Append [lo, hi] owned by owner, merging it into the last piece when that has the same owner.
+static void fpop_pieces_push(fpop_pieces *p, double lo, double hi, int64_t owner) {
+	if (p->count > 0 && p->owner[p->count - 1] == owner) {
+		p->hi[p->count - 1] = hi;
+		return;
+	}
+	p->lo[p->count] = lo;
+	p->hi[p->count] = hi;
+	p->owner[p->count] = owner;
+	p->count++;
+}
+
+static void fpop_ws_free(fpop_ws *w) {
+	free(w->F);
+	free(w->prev);
+	free(w->cand);
+	free(w->vals);
+	free(w->set_lo);
+	free(w->set_hi);
+	free(w->seen);
+	fpop_pieces_free(&w->cur);
+	fpop_pieces_free(&w->next);
+}
+
+static int fpop_ws_complete(const fpop_ws *w) {
+	return w->F && w->prev && w->cand && w->vals && w->set_lo && w->set_hi && w->seen;
+}
+
+// Step 0: candidate 0, owning the whole line, with F[0] = -beta as in PELT.
+static void fpop_ws_start(fpop_ws *w, int64_t n, double beta) {
+	for (int64_t s = 0; s <= n; s++) {
+		w->seen[s] = -1;
+	}
+	w->F[0] = -beta;
+	w->cand[0] = 0;
+	w->n_cand = 1;
+	fpop_pieces_push(&w->cur, -INFINITY, INFINITY, 0);
+}
+
+static int fpop_ws_alloc(fpop_ws *w, int64_t n, double beta, char *err) {
+	memset(w, 0, sizeof(*w));
+	size_t n1 = (size_t)n + 1;
+	w->F = (double *)cpt_malloc_array(n1, sizeof(double));
+	w->prev = (int64_t *)cpt_calloc(n1, sizeof(int64_t));
+	w->cand = (int64_t *)cpt_malloc_array(n1, sizeof(int64_t));
+	w->vals = (double *)cpt_malloc_array(n1, sizeof(double));
+	w->set_lo = (double *)cpt_malloc_array(n1, sizeof(double));
+	w->set_hi = (double *)cpt_malloc_array(n1, sizeof(double));
+	w->seen = (int64_t *)cpt_malloc_array(n1, sizeof(int64_t));
+	if (!fpop_ws_complete(w) || !fpop_pieces_reserve(&w->cur, 16) || !fpop_pieces_reserve(&w->next, 16)) {
+		fpop_ws_free(w);
+		return out_of_memory(err, "the FPOP workspace");
+	}
+	fpop_ws_start(w, n, beta);
+	return 0;
+}
+
+// F[t] and prev[t] over the live candidates, the first with the smallest value, as pelt_evaluate_each.
+static void fpop_evaluate(fpop_ws *w, const cpt_cost *cost, double beta, int64_t t) {
+	double best = INFINITY;
+	int64_t arg = 0;
+	for (int64_t j = 0; j < w->n_cand; j++) {
+		w->vals[j] = w->F[w->cand[j]] + cost->eval(cost->ctx, w->cand[j], t);
+		if (w->vals[j] + beta < best) {
+			best = w->vals[j] + beta;
+			arg = w->cand[j];
+		}
+	}
+	w->F[t] = best;
+	w->prev[t] = arg;
+}
+
+// Each candidate's level set at t; an empty one (lo > hi) where it is above F[t] + beta everywhere.
+static void fpop_level_sets(fpop_ws *w, const cpt_cost *cost, int64_t t) {
+	for (int64_t j = 0; j < w->n_cand; j++) {
+		int64_t s = w->cand[j];
+		double slack = w->F[t] - w->vals[j];
+		w->set_lo[s] = INFINITY;
+		w->set_hi[s] = -INFINITY;
+		if (slack >= 0) {
+			cost->level_set(cost->ctx, s, t, slack, &w->set_lo[s], &w->set_hi[s]);
+		}
+	}
+}
+
+// One piece of step t - 1 into next: its owner keeps the part inside its level set, t takes the rest.
+static void fpop_split_piece(fpop_ws *w, int64_t i, int64_t t) {
+	const fpop_pieces *p = &w->cur;
+	int64_t s = p->owner[i];
+	double a = p->lo[i] > w->set_lo[s] ? p->lo[i] : w->set_lo[s];
+	double b = p->hi[i] < w->set_hi[s] ? p->hi[i] : w->set_hi[s];
+	if (a > b) {
+		fpop_pieces_push(&w->next, p->lo[i], p->hi[i], t);
+		return;
+	}
+	if (p->lo[i] < a) {
+		fpop_pieces_push(&w->next, p->lo[i], a, t);
+	}
+	fpop_pieces_push(&w->next, a, b, s);
+	w->seen[s] = t;
+	if (b < p->hi[i]) {
+		fpop_pieces_push(&w->next, b, p->hi[i], t);
+	}
+}
+
+// The pieces of step t; a piece splits into at most three.
+static int fpop_split(fpop_ws *w, int64_t t, char *err) {
+	if (!fpop_pieces_reserve(&w->next, 3 * w->cur.count + 1)) {
+		return out_of_memory(err, "the FPOP pieces");
+	}
+	w->next.count = 0;
+	for (int64_t i = 0; i < w->cur.count; i++) {
+		fpop_split_piece(w, i, t);
+	}
+	fpop_pieces tmp = w->cur;
+	w->cur = w->next;
+	w->next = tmp;
+	return 0;
+}
+
+// Keep the candidates that own a piece at t, in order, then admit t.
+static void fpop_compact(fpop_ws *w, int64_t t) {
+	int64_t keep = 0;
+	for (int64_t j = 0; j < w->n_cand; j++) {
+		if (w->seen[w->cand[j]] == t) {
+			w->cand[keep++] = w->cand[j];
+		}
+	}
+	w->cand[keep++] = t;
+	w->n_cand = keep;
+}
+
+// One unit per evaluation (weighted) and one per piece, for the level sets and the split.
+static int fpop_run(fpop_ws *w, const cpt_cost *cost, double beta, int64_t n, cpt_budget *budget, char *err) {
+	for (int64_t t = 1; t <= n; t++) {
+		fpop_evaluate(w, cost, beta, t);
+		int rc = cpt_budget_charge(budget, w->n_cand * cost->eval_weight + w->cur.count, err);
+		if (rc) {
+			return rc;
+		}
+		fpop_level_sets(w, cost, t);
+		if (fpop_split(w, t, err)) {
+			return 1;
+		}
+		fpop_compact(w, t);
+	}
+	return 0;
+}
+
+static int fpop_supported(const cpt_cost *cost, cpt_penalty pen, char *err) {
+	if (!cost->level_set) {
+		snprintf(err, CPT_ERR_LEN, "cost '%s' has no functional form here; cpt_fpop supports 'l2' and 'poisson'",
+		         cost->name);
+		return 0;
+	}
+	if (pen.mbic) {
+		snprintf(err, CPT_ERR_LEN, "the 'mbic' penalty depends on segment lengths, which functional pruning cannot "
+		                           "use; use cpt_pelt for mbic");
+		return 0;
+	}
+	return 1;
+}
+
+int cpt_fpop(const cpt_cost *cost, int64_t n, cpt_penalty pen, cpt_budget *budget, cpt_bkps *out, char *err) {
+	out->pos = NULL;
+	out->count = 0;
+	if (!fpop_supported(cost, pen, err)) {
+		return 1;
+	}
+	if (n < 2) {
+		return bkps_single(n, out, err);
+	}
+	fpop_ws w;
+	if (fpop_ws_alloc(&w, n, pen.beta, err)) {
+		return 1;
+	}
+	int rc = fpop_run(&w, cost, pen.beta, n, budget, err);
+	if (rc == 0) {
+		rc = bkps_backtrack(w.prev, n, out, err);
+	}
+	fpop_ws_free(&w);
+	return rc;
+}
+
 // PELT on several penalty values in one sweep (CROPS). The cost of a segment does not depend on the
 // penalty, and runs at nearby penalties keep nearly the same candidates, so at every step the union of
 // their candidates is evaluated once and each run takes its values from it. Each run admits, evaluates,
@@ -364,16 +622,11 @@ static int64_t pelt_union(const pelt_ws *runs, int k, pelt_shared *sh, int64_t t
 	return u;
 }
 
+// Through eval_to: pelt_many shares a sweep only for costs with a batch form.
 static void pelt_union_eval(const cpt_cost *cost, pelt_shared *sh, int64_t u, int64_t t) {
-	if (cost->eval_to) {
-		cost->eval_to(cost->ctx, sh->uni, u, t, sh->buf);
-		for (int64_t i = 0; i < u; i++) {
-			sh->cval[sh->uni[i]] = sh->buf[i];
-		}
-	} else {
-		for (int64_t i = 0; i < u; i++) {
-			sh->cval[sh->uni[i]] = cost->eval(cost->ctx, sh->uni[i], t);
-		}
+	cost->eval_to(cost->ctx, sh->uni, u, t, sh->buf);
+	for (int64_t i = 0; i < u; i++) {
+		sh->cval[sh->uni[i]] = sh->buf[i];
 	}
 }
 
@@ -462,20 +715,29 @@ static int pelt_many_sweep(const cpt_cost *cost, int64_t n, const double *betas,
 	return rc;
 }
 
+// Whether pelt_many runs one shared sweep: two or more runs, a series PELT can split, and a batch form.
+static int pelt_many_shares(const cpt_cost *cost, int64_t n, int k, int64_t m) {
+	return k > 1 && n / 2 >= m && cost->eval_to != NULL;
+}
+
+// One cpt_pelt per penalty, in order, until one fails.
+static int pelt_many_each(const cpt_cost *cost, int64_t n, const double *betas, int k, int64_t min_size,
+                          cpt_budget *budget, cpt_bkps *out, char *err) {
+	int rc = 0;
+	for (int r = 0; rc == 0 && r < k; r++) {
+		rc = cpt_pelt(cost, n, (cpt_penalty) {betas[r], 0}, min_size, budget, &out[r], err);
+	}
+	return rc;
+}
+
 // out[r] = cpt_pelt with the value penalty betas[r], for 1 <= k <= CPT_PELT_SHARED. On failure every out[r]
 // is empty.
 static int pelt_many(const cpt_cost *cost, int64_t n, const double *betas, int k, int64_t min_size,
                      cpt_budget *budget, cpt_bkps *out, char *err) {
 	memset(out, 0, sizeof(cpt_bkps) * (size_t)k);
 	int64_t m = cpt_effective_min_size(cost, min_size);
-	int rc = 0;
-	if (k == 1 || n / 2 < m || !cost->eval_to) {
-		for (int r = 0; rc == 0 && r < k; r++) {
-			rc = cpt_pelt(cost, n, (cpt_penalty) {betas[r], 0}, min_size, budget, &out[r], err);
-		}
-	} else {
-		rc = pelt_many_sweep(cost, n, betas, k, m, budget, out, err);
-	}
+	int rc = pelt_many_shares(cost, n, k, m) ? pelt_many_sweep(cost, n, betas, k, m, budget, out, err)
+	                                         : pelt_many_each(cost, n, betas, k, min_size, budget, out, err);
 	return rc ? bkps_discard(out, k, rc) : 0;
 }
 
@@ -512,17 +774,20 @@ static void binseg_scan_chunk(const cpt_cost *cost, binseg_segment *seg, int64_t
 	}
 }
 
-// The smallest C(a, s) + C(s, b) over the admissible s, the leftmost on ties, with seg->split set to it.
-static double binseg_scan(const cpt_cost *cost, int64_t m, binseg_segment *seg) {
+// binseg_scan through the batch forms, BATCH_CHUNK split points at a time.
+static double binseg_scan_batched(const cpt_cost *cost, int64_t m, binseg_segment *seg) {
 	double best = INFINITY;
 	int64_t last = seg->b - m;
-	if (cost->eval_to && cost->eval_from) {
-		for (int64_t lo = seg->a + m; lo <= last; lo += BATCH_CHUNK) {
-			binseg_scan_chunk(cost, seg, lo, last - lo < BATCH_CHUNK ? last : lo + BATCH_CHUNK - 1, &best);
-		}
-		return best;
+	for (int64_t lo = seg->a + m; lo <= last; lo += BATCH_CHUNK) {
+		binseg_scan_chunk(cost, seg, lo, last - lo < BATCH_CHUNK ? last : lo + BATCH_CHUNK - 1, &best);
 	}
-	for (int64_t s = seg->a + m; s <= last; s++) {
+	return best;
+}
+
+// binseg_scan with one eval() per half.
+static double binseg_scan_each(const cpt_cost *cost, int64_t m, binseg_segment *seg) {
+	double best = INFINITY;
+	for (int64_t s = seg->a + m; s <= seg->b - m; s++) {
 		double v = cost->eval(cost->ctx, seg->a, s) + cost->eval(cost->ctx, s, seg->b);
 		if (v < best) {
 			best = v;
@@ -530,6 +795,11 @@ static double binseg_scan(const cpt_cost *cost, int64_t m, binseg_segment *seg) 
 		}
 	}
 	return best;
+}
+
+// The smallest C(a, s) + C(s, b) over the admissible s, the leftmost on ties, with seg->split set to it.
+static double binseg_scan(const cpt_cost *cost, int64_t m, binseg_segment *seg) {
+	return (cost->eval_to && cost->eval_from) ? binseg_scan_batched(cost, m, seg) : binseg_scan_each(cost, m, seg);
 }
 
 static int binseg_best_split(const cpt_cost *cost, int64_t m, binseg_segment *seg, cpt_budget *budget, char *err) {
@@ -543,15 +813,64 @@ static int binseg_best_split(const cpt_cost *cost, int64_t m, binseg_segment *se
 	return budget_charge(budget, cost, 1 + 2 * (seg->b - seg->a - 2 * m + 1), err);
 }
 
-// The splittable segment with the largest gain (the leftmost on ties), or -1.
-static int64_t binseg_pick(const binseg_segment *segs, int64_t n_segs) {
-	int64_t best = -1;
-	for (int64_t i = 0; i < n_segs; i++) {
-		if (segs[i].split >= 0 && (best < 0 || segs[i].gain > segs[best].gain)) {
-			best = i;
-		}
+// The splittable segments, as a binary max-heap of their indices in segs. The top is the one with the
+// largest gain, the leftmost (smallest start) on equal gains: the segment a scan in position order would
+// pick. Segments never overlap, so their starts differ. A split pops one and pushes up to two, so picking
+// costs O(log K) for K segments instead of a scan over all of them.
+typedef struct {
+	int64_t *idx;
+	int64_t count;
+} binseg_heap;
+
+// Whether segment i comes before segment j: a larger gain, or the same gain further left.
+static int binseg_before(const binseg_segment *segs, int64_t i, int64_t j) {
+	return segs[i].gain > segs[j].gain || (segs[i].gain == segs[j].gain && segs[i].a < segs[j].a);
+}
+
+static void binseg_heap_swap(binseg_heap *h, int64_t x, int64_t y) {
+	int64_t t = h->idx[x];
+	h->idx[x] = h->idx[y];
+	h->idx[y] = t;
+}
+
+static void binseg_heap_up(binseg_heap *h, const binseg_segment *segs, int64_t at) {
+	while (at > 0 && binseg_before(segs, h->idx[at], h->idx[(at - 1) / 2])) {
+		binseg_heap_swap(h, at, (at - 1) / 2);
+		at = (at - 1) / 2;
 	}
-	return best;
+}
+
+// The child of at that should be above it, or -1.
+static int64_t binseg_heap_child(const binseg_heap *h, const binseg_segment *segs, int64_t at) {
+	int64_t c = 2 * at + 1;
+	if (c >= h->count) {
+		return -1;
+	}
+	if (c + 1 < h->count && binseg_before(segs, h->idx[c + 1], h->idx[c])) {
+		c++;
+	}
+	return binseg_before(segs, h->idx[c], h->idx[at]) ? c : -1;
+}
+
+static void binseg_heap_down(binseg_heap *h, const binseg_segment *segs, int64_t at) {
+	int64_t c;
+	while ((c = binseg_heap_child(h, segs, at)) >= 0) {
+		binseg_heap_swap(h, at, c);
+		at = c;
+	}
+}
+
+// Add segment i if it can be split.
+static void binseg_heap_push(binseg_heap *h, const binseg_segment *segs, int64_t i) {
+	if (segs[i].split >= 0) {
+		h->idx[h->count++] = i;
+		binseg_heap_up(h, segs, h->count - 1);
+	}
+}
+
+static void binseg_heap_pop(binseg_heap *h, const binseg_segment *segs) {
+	h->idx[0] = h->idx[--h->count];
+	binseg_heap_down(h, segs, 0);
 }
 
 // Stop after n_bkps splits (n_bkps >= 0), or once the best gain is not above the penalty.
@@ -559,24 +878,64 @@ static int binseg_done(const binseg_segment *best, int64_t n_segs, int64_t n_bkp
 	return n_bkps >= 0 ? n_segs - 1 >= n_bkps : !(best->gain > pen);
 }
 
-// Split segment i at its best split; the two halves are rescanned for their own best split.
+// Split segment i at its best split: it keeps the left half, the right half is appended (segments are not
+// in position order). Both are rescanned for their own best split and pushed if they can be split.
 static int binseg_split(const cpt_cost *cost, int64_t m, binseg_segment *segs, int64_t *n_segs, int64_t i,
-                        cpt_budget *budget, char *err) {
-	memmove(&segs[i + 2], &segs[i + 1], sizeof(binseg_segment) * (size_t)(*n_segs - i - 1));
+                        binseg_heap *h, cpt_budget *budget, char *err) {
+	int64_t j = (*n_segs)++;
 	int64_t s = segs[i].split;
-	segs[i + 1] = (binseg_segment) {s, segs[i].b, -1, -INFINITY};
+	segs[j] = (binseg_segment) {s, segs[i].b, -1, -INFINITY};
 	segs[i].b = s;
-	(*n_segs)++;
 	int rc = binseg_best_split(cost, m, &segs[i], budget, err);
-	return rc ? rc : binseg_best_split(cost, m, &segs[i + 1], budget, err);
+	rc = rc ? rc : binseg_best_split(cost, m, &segs[j], budget, err);
+	if (rc == 0) {
+		binseg_heap_push(h, segs, i);
+		binseg_heap_push(h, segs, j);
+	}
+	return rc;
 }
 
+static int cmp_int64(const void *pa, const void *pb) {
+	int64_t a = *(const int64_t *)pa, b = *(const int64_t *)pb;
+	return (a > b) - (a < b);
+}
+
+// The segment ends in increasing order.
 static int binseg_collect(const binseg_segment *segs, int64_t n_segs, cpt_bkps *out, char *err) {
 	if (bkps_alloc(out, n_segs, err)) {
 		return 1;
 	}
 	for (int64_t i = 0; i < n_segs; i++) {
 		out->pos[i] = segs[i].b;
+	}
+	qsort(out->pos, (size_t)n_segs, sizeof(int64_t), cmp_int64);
+	return 0;
+}
+
+// Split the segment at the top of the heap until binseg_done says to stop or nothing can be split. Besides
+// its cost evaluations, each split charges one unit for its own bookkeeping (O(log K) heap work), which is
+// also where a running call learns that its query was interrupted.
+static int binseg_grow(const cpt_cost *cost, int64_t m, binseg_segment *segs, int64_t *n_segs, binseg_heap *h,
+                       int64_t n_bkps, double pen, cpt_budget *budget, char *err) {
+	int rc = 0;
+	while (rc == 0 && h->count > 0 && !binseg_done(&segs[h->idx[0]], *n_segs, n_bkps, pen)) {
+		int64_t best = h->idx[0];
+		binseg_heap_pop(h, segs);
+		rc = cpt_budget_charge(budget, 1, err);
+		rc = rc ? rc : binseg_split(cost, m, segs, n_segs, best, h, budget, err);
+	}
+	return rc;
+}
+
+// The segments and the heap, both for at most n / m + 1 segments.
+static int binseg_alloc(binseg_segment **segs, binseg_heap *h, int64_t n, int64_t m, char *err) {
+	*segs = (binseg_segment *)cpt_malloc_array((size_t)(n / m + 1), sizeof(binseg_segment));
+	h->idx = (int64_t *)cpt_malloc_array((size_t)(n / m + 1), sizeof(int64_t));
+	h->count = 0;
+	if (!*segs || !h->idx) {
+		free(*segs);
+		free(h->idx);
+		return out_of_memory(err, "the segment list");
 	}
 	return 0;
 }
@@ -589,22 +948,24 @@ int cpt_binseg(const cpt_cost *cost, int64_t n, int64_t n_bkps, double pen, int6
 	if (n / 2 < m || n_bkps == 0) {
 		return bkps_single(n, out, err);
 	}
-	// Segments are kept in position order; at most n / m of them can exist.
-	binseg_segment *segs = (binseg_segment *)cpt_malloc_array((size_t)(n / m + 1), sizeof(binseg_segment));
-	if (!segs) {
-		return out_of_memory(err, "the segment list");
+	// At most n / m segments can exist.
+	binseg_segment *segs;
+	binseg_heap h;
+	if (binseg_alloc(&segs, &h, n, m, err)) {
+		return 1;
 	}
 	int64_t n_segs = 1;
 	segs[0] = (binseg_segment) {0, n, -1, -INFINITY};
 	int rc = binseg_best_split(cost, m, &segs[0], budget, err);
-	int64_t best;
-	while (rc == 0 && (best = binseg_pick(segs, n_segs)) >= 0 && !binseg_done(&segs[best], n_segs, n_bkps, pen)) {
-		rc = binseg_split(cost, m, segs, &n_segs, best, budget, err);
+	if (rc == 0) {
+		binseg_heap_push(&h, segs, 0);
+		rc = binseg_grow(cost, m, segs, &n_segs, &h, n_bkps, pen, budget, err);
 	}
 	if (rc == 0) {
 		rc = binseg_collect(segs, n_segs, out, err);
 	}
 	free(segs);
+	free(h.idx);
 	return rc;
 }
 
@@ -735,6 +1096,17 @@ static int dynp_backtrack(const dynp_ws *w, int64_t n, int64_t n_seg, cpt_bkps *
 	return 0;
 }
 
+// Every row of the table: one segment, then k + 1 segments for k = 1 .. n_seg - 1.
+static int dynp_rows(dynp_ws *w, const cpt_cost *cost, int64_t n, int64_t n_seg, int64_t m, cpt_budget *budget,
+                     char *err) {
+	dynp_first_row(w, cost, n, m);
+	int rc = budget_charge(budget, cost, n, err);
+	for (int64_t k = 1; k < n_seg && rc == 0; k++) {
+		rc = dynp_row(w, cost, n, n_seg, k, m, budget, err);
+	}
+	return rc;
+}
+
 int cpt_dynp(const cpt_cost *cost, int64_t n, int64_t n_bkps, int64_t min_size, cpt_budget *budget,
              cpt_bkps *out, char *err) {
 	out->pos = NULL;
@@ -751,11 +1123,7 @@ int cpt_dynp(const cpt_cost *cost, int64_t n, int64_t n_bkps, int64_t min_size, 
 	if (dynp_ws_alloc(&w, n, n_seg, err)) {
 		return 1;
 	}
-	dynp_first_row(&w, cost, n, m);
-	int rc = budget_charge(budget, cost, n, err);
-	for (int64_t k = 1; k < n_seg && rc == 0; k++) {
-		rc = dynp_row(&w, cost, n, n_seg, k, m, budget, err);
-	}
+	int rc = dynp_rows(&w, cost, n, n_seg, m, budget, err);
 	if (rc == 0) {
 		rc = dynp_backtrack(&w, n, n_seg, out, err);
 	}
@@ -860,6 +1228,31 @@ static crops_interval crops_pending(double b0, double b1, int64_t i0, int64_t i1
 	return iv;
 }
 
+// Whether interval iv still needs its PELT run.
+static int crops_needs_run(const crops_set *set, const crops_interval *iv, double *b_int) {
+	return !iv->ready && crops_beta(set, iv, b_int);
+}
+
+// The intervals the search pops next that need a run, from the top of the stack, at most CPT_PELT_SHARED:
+// their stack positions in which[] and penalties in betas[]. Returns how many.
+static int crops_next_runs(const crops_set *set, const crops_stack *st, double *betas, int64_t *which) {
+	int k = 0;
+	for (int64_t i = st->count - 1; i >= 0 && k < CPT_PELT_SHARED; i--) {
+		if (crops_needs_run(set, &st->items[i], &betas[k])) {
+			which[k++] = i;
+		}
+	}
+	return k;
+}
+
+// Hand out[r] to the interval at stack position which[r].
+static void crops_store(crops_stack *st, const int64_t *which, const cpt_bkps *out, int k) {
+	for (int r = 0; r < k; r++) {
+		st->items[which[r]].result = out[r];
+		st->items[which[r]].ready = 1;
+	}
+}
+
 // The PELT runs of the intervals the search pops next (from the top of the stack, up to CPT_PELT_SHARED
 // that need one), through pelt_many. Every interval on the stack is popped eventually, so no run is
 // wasted, and the search then uses these results in its own order.
@@ -867,17 +1260,11 @@ static int crops_prefetch(const cpt_cost *cost, int64_t n, int64_t min_size, cpt
                           const crops_set *set, crops_stack *st, char *err) {
 	double betas[CPT_PELT_SHARED];
 	int64_t which[CPT_PELT_SHARED];
-	int k = 0;
-	for (int64_t i = st->count - 1; i >= 0 && k < CPT_PELT_SHARED; i--) {
-		if (!st->items[i].ready && crops_beta(set, &st->items[i], &betas[k])) {
-			which[k++] = i;
-		}
-	}
+	int k = crops_next_runs(set, st, betas, which);
 	cpt_bkps out[CPT_PELT_SHARED];
 	int rc = pelt_many(cost, n, betas, k, min_size, budget, out, err);
-	for (int r = 0; rc == 0 && r < k; r++) {
-		st->items[which[r]].result = out[r];
-		st->items[which[r]].ready = 1;
+	if (rc == 0) {
+		crops_store(st, which, out, k);
 	}
 	return rc;
 }
@@ -920,6 +1307,23 @@ static void crops_stack_free(crops_stack *st) {
 	free(st->items);
 }
 
+// Pop and process intervals until the stack is empty, running ahead whenever the top one needs a result.
+static int crops_drain(const cpt_cost *cost, int64_t n, int64_t min_size, cpt_budget *budget, crops_set *set,
+                       crops_stack *st, char *err) {
+	int rc = 0;
+	while (rc == 0 && st->count > 0) {
+		double b_int;
+		if (crops_needs_run(set, &st->items[st->count - 1], &b_int)) {
+			rc = crops_prefetch(cost, n, min_size, budget, set, st, err);
+		}
+		if (rc == 0) {
+			crops_interval iv = st->items[--st->count];
+			rc = crops_step(cost, set, st, iv, err);
+		}
+	}
+	return rc;
+}
+
 static int crops_search(const cpt_cost *cost, int64_t n, double pen_min, double pen_max, int64_t min_size,
                         cpt_budget *budget, crops_set *set, char *err) {
 	int64_t idx[2];
@@ -929,16 +1333,8 @@ static int crops_search(const cpt_cost *cost, int64_t n, double pen_min, double 
 	}
 	crops_stack st = {NULL, 0, 0};
 	rc = stack_push(&st, crops_pending(pen_min, pen_max, idx[0], idx[1]), err);
-	while (rc == 0 && st.count > 0) {
-		double b_int;
-		crops_interval *top = &st.items[st.count - 1];
-		if (!top->ready && crops_beta(set, top, &b_int)) {
-			rc = crops_prefetch(cost, n, min_size, budget, set, &st, err);
-		}
-		if (rc == 0) {
-			crops_interval iv = st.items[--st.count];
-			rc = crops_step(cost, set, &st, iv, err);
-		}
+	if (rc == 0) {
+		rc = crops_drain(cost, n, min_size, budget, set, &st, err);
 	}
 	crops_stack_free(&st);
 	return rc;

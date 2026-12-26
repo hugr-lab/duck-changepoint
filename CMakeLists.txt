@@ -24,6 +24,7 @@ set(EXTENSION_SOURCES
         src/functions/list_io.c
         src/functions/cpt_call.c
         src/functions/cpt_pelt.c
+        src/functions/cpt_fpop.c
         src/functions/cpt_binseg.c
         src/functions/cpt_dynp.c
         src/functions/cpt_crops.c

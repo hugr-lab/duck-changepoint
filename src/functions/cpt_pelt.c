@@ -5,48 +5,10 @@
 #include "cpt_functions.h"
 #include "list_io.h"
 
-#include <stdio.h>
-
-static int penalty_from_name(duckdb_vector vec, idx_t row, int64_t n, int p, cpt_penalty *pen, char *err) {
-	const char *name;
-	size_t len;
-	cpt_read_varchar(vec, row, &name, &len);
-	int kind = cpt_penalty_parse(name, len);
-	if (kind < 0) {
-		snprintf(err, CPT_ERR_LEN, "unknown penalty '%.*s'; expected 'bic', 'mbic', 'aic' or a number",
-		         (int)(len > 64 ? 64 : len), name);
-		return 1;
-	}
-	*pen = cpt_penalty_named((cpt_penalty_kind)kind, n, p);
-	return 0;
-}
-
-static int is_varchar(duckdb_vector vec) {
-	duckdb_logical_type type = duckdb_vector_get_column_type(vec);
-	duckdb_type id = duckdb_get_type_id(type);
-	duckdb_destroy_logical_type(&type);
-	return id == DUCKDB_TYPE_VARCHAR;
-}
-
-// The penalty argument at column 2: a DOUBLE value, 'bic' / 'mbic' / 'aic', or NULL / absent for BIC.
-static int pelt_penalty(duckdb_data_chunk input, idx_t row, int64_t n, int p, cpt_penalty *pen, char *err) {
-	*pen = cpt_penalty_named(CPT_PEN_BIC, n, p);
-	if (!cpt_arg_present(input, 2, row)) {
-		return 0;
-	}
-	duckdb_vector vec = duckdb_data_chunk_get_vector(input, 2);
-	if (is_varchar(vec)) {
-		return penalty_from_name(vec, row, n, p, pen, err);
-	}
-	double beta = ((double *)duckdb_vector_get_data(vec))[row];
-	*pen = (cpt_penalty) {beta, 0};
-	return cpt_check_penalty(beta, "penalty", err);
-}
-
 static int run_pelt(duckdb_data_chunk input, idx_t row, const cpt_cost *cost, const cpt_series_args *args,
                     cpt_budget *budget, cpt_bkps *out, char *err) {
 	cpt_penalty pen;
-	if (pelt_penalty(input, row, args->n, cost->n_params, &pen, err)) {
+	if (cpt_arg_penalty(input, 2, row, args->n, cost->n_params, &pen, err)) {
 		return 1;
 	}
 	return cpt_pelt(cost, args->n, pen, args->min_size, budget, out, err);
