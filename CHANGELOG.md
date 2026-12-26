@@ -3,7 +3,8 @@
 ## 0.2.0 (December 2026)
 
 For DuckDB 1.5.x, on the stable C API (this branch; DuckDB 2.0 gets the same release from `main`, as a
-C++ extension). No function returns different results than before.
+C++ extension). No function returns different change points than before. A `cpt_binseg` call close to
+`cpt_max_evaluations` can now reach it, since each split counts one unit (see Fixed).
 
 Faster with the `l1` cost, compared with the previous community build for DuckDB 1.5.x (8f90cb7; DuckDB
 1.5.6, Apple M5 Pro, median of 3, docs/HISTORY.md):
@@ -19,14 +20,20 @@ The other costs run at the same speed as before, except `cpt_binseg` with many s
 
 New since 0.1.0:
 
-- `cpt_fpop(series [, cost [, penalty]])`: PELT's segmentation (min_size 1) with functional pruning
+- `cpt_fpop(series [, cost [, penalty]])`: optimal partitioning (min_size 1) with functional pruning
   (FPOP, Maidstone et al. 2017), for the `l2` and `poisson` costs and `bic`, `aic` or a numeric penalty.
-  It stays fast where PELT approaches O(n²): on DuckDB 1.5.6, l2 on 1e5 points with 3 changes takes
-  0.012 s against 2.2 s for `cpt_pelt`, and 1e6 points with 3 changes 0.12 s. At penalty 0, where a
-  constant run can be split anywhere at no cost, it may return another of the equally optimal
-  segmentations. `cpt_pelt` is unchanged.
+  It stays fast where PELT approaches O(n²): on DuckDB 1.5.6, l2 on 1e5 points with 3 changes takes 0.012
+  s, against 2.2 s for `cpt_pelt` with `cpt_max_evaluations = 0` (at the default limit `cpt_pelt` stops
+  there with the work-limit error), and 1e6 points with 3 changes 0.12 s. On a noise-free ramp it can be
+  slower than PELT (l2, 1e5 points, 193 segments: 0.76 s against 0.34 s, core only); on the noisy trends
+  tried it was faster. It usually returns `cpt_pelt`'s segmentation, with two exceptions. At penalty 0 a
+  constant run can be split anywhere at no cost, and it may return another of the equally optimal
+  segmentations. On series whose values span many orders of magnitude (outliers near 1e9 among values near
+  1), rounding in the prefix sums both functions use can make it drop the candidate PELT picks, and the
+  two results differ; neither is then reliably optimal. `cpt_pelt` is unchanged.
 - Online change detection: `cpt_online_new`, `cpt_online_update` and `cpt_online` (FOCuS0, exact
-  Page-CUSUM over every change size, O(log n) per point). The detector state is a BLOB value that can
+  Page-CUSUM over every change size, O(log n) expected per point on noise; a long drift keeps more
+  candidates). The detector state is a BLOB value that can
   live in a table; feeding in any batches gives the same alarms as one backtest. See docs/online.md.
 
 Fixed:
@@ -40,7 +47,9 @@ Fixed:
   firing). Binseg now keeps its segments in a heap and picks each split from it, with the same results,
   and counts one unit of the limit per split: the same call takes 0.3 s. `make bench`'s penalty-0 row
   on 10⁵ points goes from 14.9 to 0.035 s (l1: 12.8 to 0.35 s; DuckDB 1.5.6, busy machine). On the
-  stable C API a running call cannot be interrupted, so the limit is what bounds it.
+  stable C API a running call cannot be interrupted, so the limit is what bounds it. It caps each
+  series, and DuckDB checks for an interrupt only between vectors of up to 2,048 series, so a query
+  over many series can take up to 2,048 times the limit to stop.
 - Clearer error when `cpt_crops` gets a NULL `pen_min` or `pen_max`.
 
 Internal:
