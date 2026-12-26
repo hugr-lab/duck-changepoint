@@ -59,9 +59,10 @@ double cpt_segmentation_cost(const cpt_cost *cost, const cpt_bkps *bkps);
 int cpt_pelt(const cpt_cost *cost, int64_t n, cpt_penalty pen, int64_t min_size, cpt_budget *budget,
              cpt_bkps *out, char *err);
 
-// FPOP, Maidstone, Hocking, Rigaill & Fearnhead (2017): the segmentation cpt_pelt returns with min_size 1,
-// pruned functionally, which also prunes inside long segments. Needs a cost with level_set (l2, poisson)
-// and a penalty without the MBIC term.
+// FPOP, Maidstone, Hocking, Rigaill & Fearnhead (2017): usually the segmentation cpt_pelt returns with
+// min_size 1 (not on exact ties at penalty 0, or where the prefix-sum costs lose their digits), pruned
+// functionally, which also prunes inside long segments. Needs a cost with level_set (l2, poisson) and a
+// penalty without the MBIC term.
 int cpt_fpop(const cpt_cost *cost, int64_t n, cpt_penalty pen, cpt_budget *budget, cpt_bkps *out, char *err);
 
 // Binary segmentation. n_bkps >= 0 selects "stop after n_bkps splits"; otherwise splitting stops
