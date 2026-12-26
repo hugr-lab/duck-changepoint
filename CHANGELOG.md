@@ -2,8 +2,9 @@
 
 ## 0.2.0 (December 2026)
 
-For DuckDB 2.0.0 (this branch) and DuckDB 1.5.x (the `v1.5.x` branch, on the stable C API). Both have the
-speedups and fixes below. No function returns different change points than before. A `cpt_binseg`
+For DuckDB 2.0.1 (this branch) and DuckDB 1.5.x (the `v1.5.x` branch, on the stable C API). Both have the
+speedups and fixes below. The community build for DuckDB 2.0 targets the latest release, 2.0.1;
+DuckDB 2.0.0 keeps the previous build. No function returns different change points than before. A `cpt_binseg`
 call close to `cpt_max_evaluations` can now reach it, since each split counts one unit (see Fixed).
 
 Faster with the `l1` cost. Measured on DuckDB 2.0 against the previous community build (a508a30; Apple
