@@ -50,8 +50,8 @@ the last ~β² steps.
 **Functional pruning is a separate function.** FPOP (Maidstone, Hocking, Rigaill & Fearnhead 2017)
 keeps, for each candidate, the range of segment means for which it is optimal, and drops it once that
 range is empty. With few changes that makes the search about O(n log n). `cpt_pelt` does not switch to
-it; `cpt_fpop` (below) is FPOP for l2 and poisson, with PELT's cost evaluations, so it returns PELT's
-segmentation.
+it; `cpt_fpop` (below) is FPOP for l2 and poisson, with PELT's cost evaluations, so it usually returns
+PELT's segmentation.
 
 **What to use instead.**
 
@@ -80,15 +80,22 @@ At step t each piece shrinks to where its owner stays at or below F(t) + β, the
 
 and the rest goes to t. A candidate that owns no piece is smaller nowhere, and never wins again.
 
-- **Same values as PELT.** F(t) is still the minimum over the live candidates of F(s) + C(s, t) + β,
+- **PELT's values.** F(t) is still the minimum over the live candidates of F(s) + C(s, t) + β,
   with the prefix-sum costs PELT uses, the first smallest winning. The level sets only decide which
   candidates stay live. The slack F(t) − F(s) − C(s, t) is PELT's pruning test, so FPOP keeps a
   subset of PELT's candidates, and the winner at t is smallest at its own mean at every earlier step,
-  so it is always kept. `test_core` checks that FPOP returns PELT's segmentation, also on integer series full of
+  so in exact arithmetic it is always kept. `test_core` checks that FPOP returns PELT's segmentation, also on integer series full of
   ties, and the penalised cost of unpruned Optimal Partitioning.
 - **Exact ties.** When two candidates are equal at one μ, the piece holding it goes to one of them. At
   penalty 0 inside a constant run, every split is free and many segmentations are optimal; PELT's
   choice then falls to rounding noise in the costs, and FPOP may return another optimum.
+- **Rounding on badly scaled series.** The costs come from prefix sums, and C = S2 − S1² / len cancels:
+  with values spanning many orders of magnitude (an outlier near 1e9 among values near 1), a segment's
+  cost keeps few correct digits. The level sets are computed from those costs, and the widening only
+  covers rounding of the mean and radius, so FPOP can drop the candidate PELT picks. On
+  `[2,0,3,-3,2,2,1,999999999,-3,3,2,2,2,-1,-3,-2,3,0,-3,-3,-1,-1,-2,2,0,0,-1,-1,1,-3,1]` with BIC, PELT
+  returns `[3,4,7,8,31]` and FPOP `[3,4,7,8,12,31]`, dropping candidate 8 at t = 12. Neither is then
+  reliably optimal: both work with the same rounded costs.
 - **Level sets.** l2: C_μ − C = len (μ − mean)², an interval around the mean. poisson: with u = λ / mean,
   C_λ − C = 2 S (u − 1 − ln u), whose two roots Newton's method approaches from outside the set. Both
   are widened by a few ulps, so that rounding never narrows a set and prunes a candidate that could
@@ -97,7 +104,9 @@ and the rest goes to t. A candidate that owns no piece is smaller nowhere, and n
   poisson); `normal` has two parameters and l1's are piecewise. MBIC adds ln(t − s), which differs
   between candidates, so the order at each μ would change; it is refused.
 - **Work.** One evaluation and one level set per live candidate and step, and one unit per piece: on
-  1e5 points with 3 changes about 2e6 units against PELT's 1.2e9.
+  1e5 points with 3 changes about 2e6 units against PELT's 1.2e9. It is not always faster: on a
+  noise-free l2 ramp of 1e5 points (193 segments) it took 0.76 s against PELT's 0.34 s, while on the
+  same ramps with noise it was faster.
 
 ## Binary segmentation (`cpt_binseg`)
 
