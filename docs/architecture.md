@@ -18,7 +18,7 @@ src/
 │   ├── cpt_online.c         cpt_online_new / cpt_online_update / cpt_online
 └── include/                 cost.h, algo.h, list_io.h, cpt_functions.h, cpt_call.h, cpt_query.h,
                              cpt_alloc.h (allocation wrappers), cpt_text.h, cpt_extension.hpp
-duckdb/                      submodule: DuckDB v2.0.0, built with the extension
+duckdb/                      submodule: DuckDB v2.0.1, built with the extension
 extension-ci-tools/          submodule: Makefiles, CI workflows
 ```
 
@@ -61,7 +61,7 @@ To add a cost:
 
 ## DuckDB API usage
 
-- **A C++ extension on the C API.** The extension is built with DuckDB v2.0.0 and loads only into that
+- **A C++ extension on the C API.** The extension is built with DuckDB v2.0.1 and loads only into that
   release. Its entry point (`src/cpp/cpt_extension.cpp`) registers the SQL functions, which are
   written against DuckDB's C API (`duckdb.h`), on a connection to the loader's database. The C API
   calls go straight to DuckDB inside the host. The `v1.5.x` branch keeps the build on the stable C

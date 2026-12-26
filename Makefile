@@ -1,13 +1,13 @@
 PROJ_DIR := $(dir $(abspath $(lastword $(MAKEFILE_LIST))))
 
-# The C++ extension, built inside DuckDB v2.0.0 (the duckdb submodule) as the extension template does.
+# The C++ extension, built inside DuckDB v2.0.1 (the duckdb submodule) as the extension template does.
 # The stable C API build, which loads in DuckDB 1.5.x, lives on the v1.5.x branch.
 EXT_NAME=cpt
 EXT_CONFIG=${PROJ_DIR}extension_config.cmake
 
 # DuckDB 2.0 takes its version from this, not from git; without it a build stamps the commit hash and
 # only loads into a DuckDB built from the same tree. The distribution CI sets it the same way.
-OVERRIDE_GIT_DESCRIBE ?= v2.0.0
+OVERRIDE_GIT_DESCRIBE ?= v2.0.1
 
 # Compatible with DuckDB Community Extensions CI
 # (provides: release, debug, reldebug, test_release, test_debug, wasm_*, format, clean, ...)
@@ -18,8 +18,8 @@ include extension-ci-tools/makefiles/duckdb_extension.Makefile
 EXTENSION_BINARY := build/release/extension/$(EXT_NAME)/$(EXT_NAME).duckdb_extension
 CORE_SOURCES := src/core/cost.c src/core/cost_l1.c src/core/algo.c src/core/online.c
 
-# Python checks against the DuckDB 2.0.0 package, in a pinned uv environment.
-PYTHON := uv run --quiet --no-project --python 3.12 --with duckdb==2.0.0 --with numpy==2.3.4
+# Python checks against the DuckDB 2.0.1 package, in a pinned uv environment.
+PYTHON := uv run --quiet --no-project --python 3.12 --with duckdb==2.0.1 --with numpy==2.3.4
 
 # Not part of `make test`: cross-checks against ruptures and unpruned Optimal Partitioning.
 compare_ruptures: release

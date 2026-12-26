@@ -45,7 +45,7 @@ LOAD cpt;
 ```
 
 To run the current source, build it (see [Building and testing](#building-and-testing)) and load the
-unsigned binary into DuckDB 2.0.0:
+unsigned binary into DuckDB 2.0.1:
 
 ```sh
 duckdb -unsigned -c "LOAD 'build/release/extension/cpt/cpt.duckdb_extension'; SELECT cpt_pelt([0,0,0,9,9,9]::DOUBLE[], 'l2', 1.0);"
@@ -481,7 +481,7 @@ and uv for the Python checks.
 
 ```sh
 git clone --recurse-submodules <repo> && cd duck-changepoint
-GEN=ninja make release   # builds DuckDB v2.0.0 from the submodule, then build/release/extension/cpt/cpt.duckdb_extension
+GEN=ninja make release   # builds DuckDB v2.0.1 from the submodule, then build/release/extension/cpt/cpt.duckdb_extension
 ```
 
 These checks gate CI:
