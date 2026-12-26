@@ -1,0 +1,33 @@
+# name: test/sql/cpt_index.test
+# description: an index over a cpt_* expression: built over existing rows, and maintained by inserts
+#   (DuckDB runs the expression without a query then, at commit). Each call checks the query it runs
+#   in for interrupts, not the one that bound the index (test/python/check_query_context.py has the
+#   two-connection cases).
+# group: [cpt]
+
+require cpt
+
+statement ok
+CREATE TABLE u (xs DOUBLE[])
+
+# 10 series with one change in the middle: two segments each at penalty 1.0
+statement ok
+INSERT INTO u SELECT [0, 0, 0, 0, 9, 9, 9, 9]::DOUBLE[] FROM range(10)
+
+statement ok
+CREATE INDEX iu ON u (len(cpt_pelt(xs, 'l2', 1.0)))
+
+# 5 constant series: one segment each
+statement ok
+INSERT INTO u SELECT [1, 1, 1, 1]::DOUBLE[] FROM range(5)
+
+# 10 * 2 + 5 * 1 segments
+query II
+SELECT count(*), sum(len(cpt_pelt(xs, 'l2', 1.0))) FROM u
+----
+15	25
+
+query I
+SELECT count(*) FROM u WHERE len(cpt_pelt(xs, 'l2', 1.0)) = 2
+----
+10

@@ -8,6 +8,7 @@
 | Concurrency (core) | `make test_threads` | yes (CI) | `test/c/test_threads.c` under ThreadSanitizer: 8 threads run every algorithm on series from one shared buffer and match a single-threaded reference |
 | ruptures cross-check | `make compare_ruptures` | manual | 200 random series: PELT (l2, l1), Binseg (pen, n_bkps), Dynp |
 | Optimality | `make check_optimality` | manual | PELT vs unpruned O(n²) Optimal Partitioning, all costs, min_size 1–5, value penalties and MBIC |
+| Query of a call | `make check_query_context` | manual | two connections and an index over a `cpt_*` expression: interrupting A does not stop B's insert, and B's insert after A is closed does not touch A's freed context (Guard Malloc on macOS) |
 | Leaks (dynamic) | `make leak_check` | yes (CI, macOS) | every SQL function incl. error paths, and the core tests, under `leaks --atExit` |
 | Leaks (static) | `make joern_leaks` | manual | Joern audit: every allocation and `duckdb_create_*` is released, returned or struct-owned |
 | CRAP | `make crap` | yes (CI) | every C function in `src/` has CRAP < 10: complexity from lizard, line coverage from one LCOV report over all the tests above, scored by `tools/crap/crap_cpp.py` (shared with mssql-extension and duck-emeans) |
@@ -28,6 +29,7 @@
 | `cpt_online.test` | online detector: backtest, chained updates (including one point at a time) equal the backtest, a state table, given baseline, NULLs and errors, work limit |
 | `cpt_limits.test` | `cpt_max_evaluations`: default, error messages per function, l1 weighting, 0 = no limit, RESET |
 | `cpt_threads.test` | 1,000,000 series in 9 row groups: every function and cost on 8 threads gives the same result as on 1 thread |
+| `cpt_index.test` | an index over a `cpt_*` expression: built over existing rows, maintained by inserts (no query context) |
 | `cpt_talk_examples.test` | the examples in docs/examples-from-talks.md (FOCuS Figure 1, detection delay, Hunter-style benchmark and latency) |
 
 The synthetic series are generated in SQL right after `SELECT setseed(0.42)`. They are smaller than
