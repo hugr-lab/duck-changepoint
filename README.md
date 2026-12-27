@@ -454,6 +454,11 @@ change each (l2 PELT, no work limit), which runs for 46 s on an Apple M-series l
 after an interrupt; so does `l1` PELT on one series of 200,000 points. (On the stable C API build of the `v1.5.x` branch a running call cannot be
 interrupted; see [#2](https://github.com/hugr-lab/duck-changepoint/issues/2).)
 
+One exception on DuckDB 2.0: when a table has an index over a `cpt_*` expression, DuckDB updates the index
+when an insert, update or delete commits, and runs the expression there without the query. Those calls
+cannot see an interrupt; only the work limit bounds them, as it was set when the index's expression was
+bound.
+
 Every call (one series) also has a work limit:
 
 ```sql

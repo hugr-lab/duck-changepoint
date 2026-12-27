@@ -85,10 +85,17 @@ To add a cost:
   function or argument name.
 - **Threads.** There is no global state; each call allocates and frees its own workspace.
 - **Work limit and interrupts.** Every overload has a bind callback that reads the
-  `cpt_max_evaluations` setting (registered with `duckdb_register_config_option`) and keeps the query
-  (`cpt_query.h`: the `ClientContext` behind the C API's client context). The algorithms count weighted
-  cost evaluations in a `cpt_budget` and charge it once per outer step. Binseg also charges one unit for each split,
-  for the heap work that picks it. The charge returns
+  `cpt_max_evaluations` setting (registered with `duckdb_register_config_option`). The query to check
+  for interrupts is taken for each call, never kept from the bind: DuckDB can keep a bound expression
+  longer than the query and the connection that bound it (an index over a `cpt_*` expression), so a kept
+  query would be another connection's, or freed. The C API gives a callback no access to its query, and
+  a C API init callback makes DuckDB refuse the expression where there is none (`CREATE INDEX`), so
+  `src/cpp/cpt_query.cpp` wraps each callback in C++. The wrapper takes the `ClientContext` from the
+  `ExpressionState` (none while DuckDB updates an index over a `cpt_*` expression, at commit: then only the
+  work limit applies, the one in effect when the index's expression was bound) and hands it to the C
+  code through a `thread_local` for exactly that call. The algorithms count weighted
+  cost evaluations in a `cpt_budget` and charge it once per outer step. Binseg also charges one unit for
+  each split, for the heap work that picks it. The charge returns
   `CPT_BUDGET_EXCEEDED` when the limit is passed and `CPT_INTERRUPTED` when the query has been
   interrupted, so a running call stops within one step of Ctrl-C or `con.interrupt()`, and every later
   series of the same vector stops at its first step (#2).

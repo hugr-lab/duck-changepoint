@@ -1,13 +1,20 @@
 #pragma once
 
 // The query a function runs in, so a running call stops when the query is interrupted (Ctrl-C in the CLI,
-// con.interrupt() in Python): the ClientContext behind a C API client context (src/cpp/cpt_query.cpp).
-// It lives as long as the connection, so a bind may keep it for the query.
+// con.interrupt() in Python): the ClientContext of the query executing the call (src/cpp/cpt_query.cpp).
+// It is taken for each call, never kept from the bind: a bound expression can outlive the query and the
+// connection that bound it (an index over a cpt_* expression), and a kept context would then be another
+// query's, or freed.
 
 #include "duckdb.h"
 
-// The query behind a client context from a bind callback, or NULL.
-void *cpt_query_context(duckdb_client_context context);
+// Wrap the function's callback so that each call knows the query it runs in. Before adding the function
+// to its set.
+void cpt_wrap_running_query(duckdb_scalar_function function);
+
+// The query of the call running on this thread, or NULL when it runs without one: DuckDB updates an index
+// over a cpt_* expression (insert, update and delete at commit, uniqueness checks) without a query.
+void *cpt_running_query(void);
 
 // Whether the query has been interrupted: cpt_budget.interrupted, with the query as interrupt_ctx. NULL
 // is never interrupted.
