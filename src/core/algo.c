@@ -338,7 +338,9 @@ int cpt_pelt(const cpt_cost *cost, int64_t n, cpt_penalty pen, int64_t min_size,
 // t a piece shrinks to where its owner stays at or below F[t] + beta (the cost's level set for slack
 // F[t] - F[s] - C(s, t)), the rest goes to t, and a candidate that owns no piece can never be smallest
 // again (its slack is also PELT's test, so FPOP keeps a subset of PELT's candidates). The winner at t is
-// smallest at its own mean, so it keeps the piece holding that mean at every earlier step: it is live.
+// smallest at its own mean, so in exact arithmetic it keeps the piece holding that mean at every earlier
+// step: it is live. On badly scaled series (values near 1e9 among values near 1) the prefix-sum costs keep
+// few correct digits, the level sets computed from them can miss the winner, and FPOP drops it.
 // When two candidates tie exactly at one mu, the piece holding it goes to one of them. At penalty 0 that
 // happens inside constant runs, where every split is free and many segmentations are optimal: PELT's
 // "first smallest" then falls to rounding noise in the costs, and FPOP may return another optimum.

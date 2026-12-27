@@ -1,6 +1,6 @@
 // cpt_fpop(series LIST(DOUBLE) [, cost VARCHAR [, penalty DOUBLE | penalty_name VARCHAR]]) -> LIST(INTEGER)
 //
-// cpt_pelt's segmentation with min_size 1, pruned functionally (cpt_fpop in algo.h); costs 'l2' and
+// Usually cpt_pelt's segmentation with min_size 1, pruned functionally (cpt_fpop in algo.h); costs 'l2' and
 // 'poisson', penalties 'bic', 'aic' or a value.
 
 #include "cpt_call.h"
