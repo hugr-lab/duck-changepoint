@@ -5,6 +5,7 @@ name: Main Extension Distribution Pipeline
 on:
   push:
     branches: [main]
+    tags: ['v*']   # hugr-lab/extensions publishes a release from the build of its tag
   pull_request:
   workflow_dispatch:
 
