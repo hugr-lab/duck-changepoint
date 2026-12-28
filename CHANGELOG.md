@@ -65,6 +65,13 @@ Fixed:
   committing session's; with 0, nothing does.
 - Clearer error when `cpt_crops` gets a NULL `pen_min` or `pen_max`.
 
+Known issue, also in 0.1.0 and on DuckDB 1.5.x:
+
+- On a table with an index over a `cpt_*` expression, a `DELETE` or `UPDATE` that reaches
+  `cpt_max_evaluations` invalidates the whole database until it is reopened (#37). The change is not
+  applied. Avoid such indexes on long series, and store the result in a column instead; the README
+  ("Limits and cancellation") says how to recover.
+
 Internal:
 
 - Every C and C++ function has CRAP < 10 (`make crap`, checked in CI).
