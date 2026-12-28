@@ -469,6 +469,17 @@ when an insert, update or delete commits, and runs the expression there without 
 cannot see an interrupt; only the work limit bounds them, as it was set when the index's expression was
 bound.
 
+> **Warning:** avoid indexes over `cpt_*` expressions on long series. If a `DELETE` or an `UPDATE` reaches
+> the work limit while DuckDB updates such an index, DuckDB invalidates the whole database: every later
+> query fails until the database is reopened
+> ([#37](https://github.com/hugr-lab/duck-changepoint/issues/37)). The change is not applied, and the rows
+> are still there after reopening. An `INSERT` that reaches the limit fails only its own commit. This
+> affects DuckDB 1.5.x too. Store the result in a column instead of indexing the expression.
+>
+> To get out of it, reopen the database and drop the index before changing the table again. Or run
+> `SET cpt_max_evaluations = 0` right after opening, before anything writes to the table: that also removes
+> the only bound on those calls.
+
 Every call (one series) also has a work limit:
 
 ```sql
