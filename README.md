@@ -437,6 +437,17 @@ at the end ([#2](https://github.com/hugr-lab/duck-changepoint/issues/2)). In the
 Series in the same vector also run one after another on a single thread. A proper fix needs an
 interrupt check for scalar functions in the DuckDB C API, which does not exist yet.
 
+> **Warning:** avoid indexes over `cpt_*` expressions on long series. DuckDB updates such an index when an
+> insert, update or delete commits. If a `DELETE` or an `UPDATE` reaches the work limit there, DuckDB
+> invalidates the whole database: every later query fails until the database is reopened
+> ([#37](https://github.com/hugr-lab/duck-changepoint/issues/37)). The change is not applied, and the rows
+> are still there after reopening. An `INSERT` that reaches the limit fails only its own commit. Store the
+> result in a column instead of indexing the expression.
+>
+> To get out of it, reopen the database and drop the index before changing the table again. Or run
+> `SET cpt_max_evaluations = 0` right after opening, before anything writes to the table: that also removes
+> the only bound on those calls.
+
 When the limit is hit, the error message suggests what to do. For long series with few changes,
 `cpt_binseg` (O(n log n)) finds the same change in milliseconds. To raise or remove the limit,
 `SET cpt_max_evaluations`. On a server where users send their own SQL, set it globally
