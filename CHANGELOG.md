@@ -20,7 +20,7 @@ M5 Pro, median of 3; the table is in #14):
 
 The other costs run at the same speed as before, except `cpt_binseg` with many segments (see Fixed).
 
-New since 0.1.0:
+New since 0.1.1:
 
 - `cpt_fpop(series [, cost [, penalty]])`: optimal partitioning (min_size 1) with functional pruning
   (FPOP, Maidstone et al. 2017), for the `l2` and `poisson` costs and `bic`, `aic` or a numeric penalty.
@@ -33,15 +33,6 @@ New since 0.1.0:
   values span many orders of magnitude (outliers near 1e9 among values near 1), rounding in the prefix
   sums both functions use can make it drop the candidate PELT picks, and the two results differ; neither
   is then reliably optimal. `cpt_pelt` is unchanged.
-- Online change detection: `cpt_online_new`, `cpt_online_update` and `cpt_online` (FOCuS0, exact
-  Page-CUSUM over every change size, O(log n) expected per point on noise; a long drift keeps more
-  candidates). The detector state is a BLOB value that can
-  live in a table; feeding in any batches gives the same alarms as one backtest. See docs/online.md.
-- On DuckDB 2.0, a C++ extension: a running call stops when its query is interrupted (#2). The stable C
-  API on 1.5.x cannot do that; there only the work limit (`cpt_max_evaluations`) bounds a call, and with
-  the limit set to 0 nothing does. The limit caps each series, and DuckDB checks for an interrupt only
-  between vectors of up to 2,048 series, so on 1.5.x a query over many series can take up to 2,048
-  times the limit to stop.
 
 Fixed:
 
@@ -65,7 +56,7 @@ Fixed:
   committing session's; with 0, nothing does.
 - Clearer error when `cpt_crops` gets a NULL `pen_min` or `pen_max`.
 
-Known issue, also in 0.1.0 and on DuckDB 1.5.x:
+Known issue, also in 0.1.0 and 0.1.1 and on DuckDB 1.5.x:
 
 - On a table with an index over a `cpt_*` expression, a `DELETE` or `UPDATE` that reaches
   `cpt_max_evaluations` invalidates the whole database until it is reopened (#37). The change is not
@@ -80,6 +71,23 @@ Internal:
 - Costs can provide a `level_set` hook (used by `cpt_fpop`); l2 and poisson do.
 - `make bench` covers PELT, FPOP, Binseg, Dynp and CROPS and reports medians of 3; performance changes are
   recorded in docs/HISTORY.md.
+
+## 0.1.1 (2026-12-28)
+
+The code that the DuckDB community repository has served for DuckDB 2.0 since November 2026 (a508a30),
+released for hugr-lab's own extension repository.
+
+New since 0.1.0:
+
+- Online change detection: `cpt_online_new`, `cpt_online_update` and `cpt_online` (FOCuS0, exact
+  Page-CUSUM over every change size, O(log n) expected per point on noise; a long drift keeps more
+  candidates). The detector state is a BLOB value that can
+  live in a table; feeding in any batches gives the same alarms as one backtest. See docs/online.md.
+- On DuckDB 2.0, a C++ extension: a running call stops when its query is interrupted (#2). The stable C
+  API on 1.5.x cannot do that; there only the work limit (`cpt_max_evaluations`) bounds a call, and with
+  the limit set to 0 nothing does. The limit caps each series, and DuckDB checks for an interrupt only
+  between vectors of up to 2,048 series, so on 1.5.x a query over many series can take up to 2,048
+  times the limit to stop.
 
 ## 0.1.0 (2026-11-02)
 

@@ -1,7 +1,7 @@
 ---
 description: Change point detection in SQL: find when the level, variance or rate of a time series changed, in stored data or as it arrives.
 license: MIT
-docs: https://github.com/hugr-lab/duck-changepoint/blob/v0.1.1/README.md
+docs: https://github.com/hugr-lab/duck-changepoint/blob/v0.2.0/README.md
 ---
 
 ## Find when a series changed
@@ -50,12 +50,23 @@ FROM (SELECT years, unnest(cpt_segment_stats(xs, cpt_pelt(xs, 'l2'))) AS seg FRO
 -- 1899 | 1970 |  850
 ```
 
+### Long series with few changes
+
+```sql
+SELECT cpt_fpop(list(value ORDER BY ts), 'l2') FROM readings WHERE sensor_id = 1;
+```
+
+`cpt_fpop` finds the best segmentation where `cpt_pelt` slows down. On 100,000 points with three changes it took
+0.006 s; `cpt_pelt` needed 2 s, and its default work limit turned off.
+
 ## What you get
 
 - **Four kinds of change.** The mean (`l2`), mean and variance together (`normal`), the rate of counts (`poisson`) and
   the median, which outliers move less (`l1`).
 - **The exact optimum.** `cpt_pelt` finds the best segmentation for a penalty, also with a minimum segment length. The
   results are checked against ruptures and R's changepoint.
+- **Fast on long series.** `cpt_fpop` works for the mean (`l2`) and counts (`poisson`), without a minimum segment length.
+  It usually returns the result of `cpt_pelt`; extreme outliers can make the two differ.
 - **A known number of changes.** `cpt_dynp` finds the best split into exactly that many, `cpt_binseg` a fast
   approximate one.
 - **Help with the penalty.** BIC, MBIC and AIC by name, or `cpt_crops` for every segmentation over a range of penalties.
@@ -84,7 +95,7 @@ UPDATE detector SET state = r.state
 ```
 
 Something has to run these statements for each batch: your application or a scheduled job. The threshold trades
-false alarms against delay: [how to choose it](https://github.com/hugr-lab/duck-changepoint/blob/v0.1.1/docs/online.md).
+false alarms against delay: [how to choose it](https://github.com/hugr-lab/duck-changepoint/blob/v0.2.0/docs/online.md).
 
 ## Good to know
 
@@ -93,7 +104,8 @@ false alarms against delay: [how to choose it](https://github.com/hugr-lab/duck-
 - Results are the last row of each segment, counted from 1, and the final one is the length of the series. A `NULL` or
   `NaN` inside a series is an error.
 - `cpt_pelt` gets slow on a long series with few changes. By default a call stops with an error after about two
-  seconds of work on one series; `cpt_max_evaluations` sets that limit. There, `cpt_binseg` answers in milliseconds.
+  seconds of work on one series; `cpt_max_evaluations` sets that limit. There, `cpt_fpop`
+  and the approximate `cpt_binseg` answer in milliseconds.
 - Do not create an index over a `cpt_*` expression. A `DELETE` or `UPDATE` that reaches the work limit then makes the
   database unusable [until it is opened again](https://github.com/hugr-lab/duck-changepoint/issues/37). Store the result
   in a column.
