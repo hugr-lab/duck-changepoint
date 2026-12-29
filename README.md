@@ -44,6 +44,23 @@ INSTALL cpt FROM community;
 LOAD cpt;
 ```
 
+Or from the hugr-lab repository, on DuckDB 2.0.1 (Linux, macOS arm64 and Windows), which gets a
+release within about an hour of its publication. Add the repository once on each machine:
+
+```sql
+SET allow_extension_repositories = 'allowed';
+CREATE EXTENSION REPOSITORY hugr WITH PREFIX 'https://extensions.hugr-lab.com/stable';
+```
+
+Then install and load `cpt` from it:
+
+```sql
+INSTALL cpt FROM hugr;
+LOAD cpt FROM hugr;
+```
+
+`LOAD` needs `FROM hugr` too: a plain `LOAD cpt` looks only for the community build.
+
 To run the current source, build it (see [Building and testing](#building-and-testing)) and load the
 unsigned binary into DuckDB 2.0.1:
 
