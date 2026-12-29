@@ -65,3 +65,10 @@ Use `rtk` as a command prefix in this environment (see the user's global instruc
   commit hash, and the binary refuses to load into the released DuckDB.
 - Expected values in tests must be derived from the model, not copied from output. Several tests
   carry the arithmetic in a comment.
+
+## Documentation for users
+
+Which text to update and when (docs site, changelog, the page on hugr-lab.com/extensions) is in the skill
+`extension-docs:extension-docs`. Use it before a pull request that changes what users see and before a release. If you do
+not have it, ask the user to install it:
+`claude plugin marketplace add hugr-lab/extensions && claude plugin install extension-docs@hugr-lab`
