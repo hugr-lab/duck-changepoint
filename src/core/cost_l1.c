@@ -71,7 +71,6 @@ static size_t at_least_one(int64_t n) {
 	return (size_t)(n > 0 ? n : 1);
 }
 
-// Everything the index keeps. On failure the context holds whatever was allocated, for l1_free.
 // The arrays outside the levels; whether all were allocated.
 static int alloc_tables(l1_ctx *c, size_t n1) {
 	c->sorted = (double *)cpt_malloc_array(at_least_one(c->n), sizeof(double));
@@ -93,6 +92,7 @@ static int alloc_levels(l1_ctx *c, size_t n1) {
 	return ok;
 }
 
+// Everything the index keeps. On failure the context holds whatever was allocated, for l1_free.
 static int alloc_index(l1_ctx *c, char *err) {
 	size_t n1 = (size_t)c->n + 1;
 	int ok = alloc_tables(c, n1) && alloc_levels(c, n1);

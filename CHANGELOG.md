@@ -54,7 +54,6 @@ Fixed:
   Only the work limit bounds them, and it is the `cpt_max_evaluations` in effect when the index's
   expression was bound (at `CREATE INDEX`, or at first use after the database is opened), not the
   committing session's; with 0, nothing does.
-- Clearer error when `cpt_crops` gets a NULL `pen_min` or `pen_max`.
 
 Known issue, also in 0.1.0 and 0.1.1 and on DuckDB 1.5.x:
 
@@ -65,8 +64,6 @@ Known issue, also in 0.1.0 and 0.1.1 and on DuckDB 1.5.x:
 
 Internal:
 
-- Every C and C++ function has CRAP < 10 (`make crap`, checked in CI).
-- Out-of-memory paths are tested by fault injection in `test_core`, and checked for leaks.
 - `make test_core` with clang adds `-fsanitize=unsigned-integer-overflow`.
 - Costs can provide a `level_set` hook (used by `cpt_fpop`); l2 and poisson do.
 - `make bench` covers PELT, FPOP, Binseg, Dynp and CROPS and reports medians of 3; performance changes are
@@ -88,6 +85,15 @@ New since 0.1.0:
   the limit set to 0 nothing does. The limit caps each series, and DuckDB checks for an interrupt only
   between vectors of up to 2,048 series, so on 1.5.x a query over many series can take up to 2,048
   times the limit to stop.
+
+Fixed:
+
+- Clearer error when `cpt_crops` gets a NULL `pen_min` or `pen_max`.
+
+Internal:
+
+- Every C and C++ function has CRAP < 10 (`make crap`, checked in CI).
+- Out-of-memory paths are tested by fault injection in `test_core`, and checked for leaks.
 
 ## 0.1.0 (2026-11-02)
 
