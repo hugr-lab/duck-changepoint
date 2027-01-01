@@ -12,8 +12,8 @@
 //===--------------------------------------------------------------------===//
 
 static void hull_free(cpt_hull *h) {
-	free(h->tau);
-	free(h->v);
+	cpt_free(h->tau);
+	cpt_free(h->v);
 	*h = (cpt_hull) {NULL, NULL, 0, 0, 0};
 }
 
@@ -226,7 +226,7 @@ static int alarms_push(cpt_online_alarms *alarms, cpt_online_alarm a, char *err)
 }
 
 void cpt_online_alarms_free(cpt_online_alarms *alarms) {
-	free(alarms->items);
+	cpt_free(alarms->items);
 	*alarms = (cpt_online_alarms) {NULL, 0, 0};
 }
 

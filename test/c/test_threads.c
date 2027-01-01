@@ -22,6 +22,12 @@
 #define N_THREADS 8
 #define N_ALGOS 7
 
+// The core charges its memory to an account (cpt_alloc.h); these threads have none.
+int cpt_memory_charge(int64_t bytes) {
+	(void)bytes;
+	return 0;
+}
+
 typedef struct {
 	const double *x;
 	int64_t n;

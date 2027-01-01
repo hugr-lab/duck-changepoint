@@ -47,7 +47,7 @@ typedef struct cpt_cost {
 To add a cost:
 
 1. Write `alloc`/`init`/`eval`/`free` (in `cost.c`, or in a new file for anything sizeable), allocating
-   with `cpt_malloc` and friends.
+   with `cpt_malloc` and friends and freeing with `cpt_free`.
 2. Add a `cpt_cost_kind` and a row to `COST_SPECS` in `cost.c`: name, functions, `n_params`, `min_len`
    and `eval_weight`, the cost of one `eval` relative to an O(1) evaluation, which scales
    `cpt_max_evaluations`. State in a comment why K = 0 (or another K) is valid.

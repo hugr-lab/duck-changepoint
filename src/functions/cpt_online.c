@@ -12,6 +12,7 @@
 // whole series, for backtesting.
 
 #include "cpt_functions.h"
+#include "cpt_alloc.h"
 #include "list_io.h"
 #include "online.h"
 
@@ -60,7 +61,7 @@ static int write_state(duckdb_vector vec, idx_t row, const cpt_online *d, char *
 		return 1;
 	}
 	duckdb_vector_assign_string_element_len(vec, row, (const char *)buf, len);
-	free(buf);
+	cpt_free(buf);
 	return 0;
 }
 
