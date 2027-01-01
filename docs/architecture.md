@@ -5,16 +5,16 @@ src/
 ├── cpt_extension.c          cpt_register_all, the settings, the bind, the overload helper
 ├── cpp/                     C++: the entry point and the query
 │   ├── cpt_extension.cpp    DUCKDB_CPP_EXTENSION_ENTRY: registers the C functions on a connection
-│   └── cpt_query.cpp        the ClientContext behind the bind's client context, for interrupts
+│   └── cpt_query.cpp        wraps each callback to hand the call the query it runs in, for interrupts
 ├── core/                    numerical core: plain C11, no DuckDB headers
 │   ├── cost.c               cost interface, factory, l2 / normal / poisson
 │   ├── cost_l1.c            l1 via a wavelet matrix
-│   ├── algo.c               PELT, Binseg, Dynp, CROPS, penalties
+│   ├── algo.c               PELT, FPOP, Binseg, Dynp, CROPS, penalties
 │   └── online.c             online detector (FOCuS0): hull of candidates, state encoding
 ├── functions/               SQL surface: one file per SQL function
 │   ├── list_io.c            reading LIST/VARCHAR/optional args, writing LIST(INTEGER)
 │   ├── cpt_call.c           the shared row loop: prepare args and cost, run, write, report errors
-│   ├── cpt_pelt.c  cpt_binseg.c  cpt_dynp.c  cpt_crops.c  cpt_segment_stats.c
+│   ├── cpt_pelt.c  cpt_fpop.c  cpt_binseg.c  cpt_dynp.c  cpt_crops.c  cpt_segment_stats.c
 │   ├── cpt_online.c         cpt_online_new / cpt_online_update / cpt_online
 └── include/                 cost.h, algo.h, list_io.h, cpt_functions.h, cpt_call.h, cpt_query.h,
                              cpt_alloc.h (allocation wrappers), cpt_text.h, cpt_extension.hpp

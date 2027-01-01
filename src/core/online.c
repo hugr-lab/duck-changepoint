@@ -17,7 +17,6 @@ static void hull_free(cpt_hull *h) {
 	*h = (cpt_hull) {NULL, NULL, 0, 0, 0};
 }
 
-// Room for one more point at the back: compact a drained front first, then grow.
 // Move the candidates to the front when the free space is all before them.
 static void hull_compact(cpt_hull *h) {
 	if (h->head > 0 && h->head + h->len >= h->cap) {
@@ -44,6 +43,7 @@ static int hull_grow(cpt_hull *h, char *err) {
 	return 0;
 }
 
+// Room for one more point at the back: compact a drained front first, then grow.
 static int hull_reserve(cpt_hull *h, char *err) {
 	hull_compact(h);
 	return h->len < h->cap ? 0 : hull_grow(h, err);
@@ -335,14 +335,14 @@ int cpt_online_encode(const cpt_online *d, uint8_t **out, size_t *len, char *err
 	return 0;
 }
 
-// A decoded hull must be a valid candidate set: times strictly increasing within [0, k], ending at k,
-// values finite.
 // Candidate i: after the one before it, not after k, and a finite value.
 static int hull_entry_valid(const cpt_hull *h, int64_t i, int64_t k) {
 	int64_t prev = i == 0 ? -1 : h->tau[i - 1];
 	return h->tau[i] > prev && h->tau[i] <= k && is_finite(h->v[i]);
 }
 
+// A decoded hull must be a valid candidate set: times strictly increasing within [0, k], ending at k,
+// values finite.
 static int hull_valid(const cpt_hull *h, int64_t k) {
 	for (int64_t i = 0; i < h->len; i++) {
 		if (!hull_entry_valid(h, i, k)) {
@@ -406,7 +406,6 @@ static int state_valid(const cpt_online *d) {
 	       values_valid(d) && phase_valid(d);
 }
 
-// Magic, version, then 6 integers, 7 doubles and the 2 hull lengths.
 // The magic and the version, which must be this build's; non-zero otherwise.
 static int take_magic(cursor *c) {
 	char magic[4];
@@ -417,6 +416,7 @@ static int take_magic(cursor *c) {
 	return memcmp(magic, CPT_ONLINE_MAGIC, 4) != 0 || version != CPT_ONLINE_VERSION;
 }
 
+// Magic, version, then 6 integers, 7 doubles and the 2 hull lengths.
 static int take_header(cursor *c, int64_t ints[8], double reals[7]) {
 	return take_magic(c) || take(c, ints, 6 * sizeof(int64_t)) || take(c, reals, 7 * sizeof(double)) ||
 	       take(c, &ints[6], 2 * sizeof(int64_t));

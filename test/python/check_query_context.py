@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
 """A cpt_* call must check the query it runs in for interrupts, not the query that bound it.
 
+  running    A long call is interrupted: it must stop with "interrupted" within a few seconds, not run
+             to its end. This is the path every query takes (the wrapper hands the call its query).
+
 DuckDB can keep a bound expression longer than the query that bound it, for example in an index over
-an expression. Both cases use one database with two connections and such an index, created by A:
+an expression. The other two cases use one database with two connections and such an index, created by A:
 
   interrupt  A is interrupted while idle, then B inserts: B's insert must not stop, since its query
              was not interrupted.
@@ -18,6 +21,8 @@ import os
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 
 import duckdb
 
@@ -46,6 +51,27 @@ def case_interrupt(ext: str, path: str) -> str | None:
     return None if n == 64 else f"B inserted {n} rows, expected 64"
 
 
+# One change in 300,000 points with the limit off: PELT keeps nearly every candidate, tens of seconds.
+LONG = ("SELECT len(cpt_pelt(list((i >= 150000)::INT * 3 + (hash(i) % 1000) / 1000.0 ORDER BY i), 'l2')) "
+        "FROM range(300000) r(i)")
+
+
+def case_running(ext: str, path: str) -> str | None:
+    con = duckdb.connect(path, config={"allow_unsigned_extensions": "true"})
+    con.execute(f"LOAD '{ext}'")
+    con.execute("SET cpt_max_evaluations = 0")
+    threading.Timer(0.5, con.interrupt).start()
+    start = time.perf_counter()
+    try:
+        con.execute(LONG).fetchone()
+    except duckdb.Error as e:
+        took = time.perf_counter() - start
+        if "cpt_pelt: interrupted" not in str(e):
+            return f"failed with another error: {e}"
+        return None if took < 5 else f"stopped only after {took:.1f} s"
+    return f"ran to its end ({time.perf_counter() - start:.1f} s) although interrupted after 0.5 s"
+
+
 def case_closed(ext: str, path: str) -> str | None:
     a, b = setup(ext, path)
     a.close()
@@ -56,14 +82,14 @@ def case_closed(ext: str, path: str) -> str | None:
 
 def child(case: str, ext: str) -> int:
     with tempfile.TemporaryDirectory() as tmp:
-        failure = {"interrupt": case_interrupt, "closed": case_closed}[case](ext, os.path.join(tmp, "db.duckdb"))
+        failure = {"running": case_running, "interrupt": case_interrupt, "closed": case_closed}[case](ext, os.path.join(tmp, "db.duckdb"))
     print(failure or "ok")
     return 1 if failure else 0
 
 
 def main(ext: str) -> int:
     failures = 0
-    for case in ("interrupt", "closed"):
+    for case in ("running", "interrupt", "closed"):
         env = dict(os.environ)
         guarded = case == "closed" and os.path.exists(GMALLOC)
         if guarded:
