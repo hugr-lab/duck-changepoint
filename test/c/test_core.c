@@ -42,6 +42,19 @@ static int failures = 0;
 long cpt_fail_countdown = 0;
 #endif
 
+// The memory account the core charges (cpt_alloc.h): the bytes it holds now, the most it held, and a limit
+// (0 = none) past which a charge is refused, as DuckDB's buffer pool refuses past memory_limit.
+static int64_t memory_held = 0, memory_peak = 0, memory_limit = 0;
+
+int cpt_memory_charge(int64_t bytes) {
+	if (bytes > 0 && memory_limit > 0 && memory_held + bytes > memory_limit) {
+		return 1;
+	}
+	memory_held += bytes;
+	memory_peak = memory_held > memory_peak ? memory_held : memory_peak;
+	return 0;
+}
+
 #define CHECK(cond, ...)                                                                                               \
 	do {                                                                                                               \
 		if (!(cond)) {                                                                                                 \
@@ -383,6 +396,36 @@ static int test_out_of_memory(void) {
 	return checks;
 }
 #endif
+
+// Every algorithm and cost gives back all it charged: the account returns to zero after each run, which a
+// block freed with free() instead of cpt_free would break. Under a limit below what a run needs, the run
+// stops with "out of memory" and still gives everything back.
+static int test_memory_account(void) {
+	double x[200];
+	make_counts(x, 200);
+	char err[CPT_ERR_LEN];
+	int checks = 0;
+	for (int kind = 0; kind < 4; kind++) {
+		memory_held = memory_peak = memory_limit = 0;
+		int rc = run_all((cpt_cost_kind)kind, x, 200, NULL, err);
+		CHECK(rc == 0 && memory_held == 0 && memory_peak > 0, "cost %d: rc=%d held %lld after the run, peak %lld",
+		      kind, rc, (long long)memory_held, (long long)memory_peak);
+		int64_t peak = memory_peak;
+		for (int64_t limit = peak - 1; limit > 0; limit /= 2) {
+			memory_held = 0;
+			memory_limit = limit;
+			err[0] = 0;
+			rc = run_all((cpt_cost_kind)kind, x, 200, NULL, err);
+			CHECK(rc == 1 && strstr(err, "out of memory") && memory_held == 0,
+			      "cost %d, limit %lld of %lld: rc=%d held %lld err=%s", kind, (long long)limit, (long long)peak, rc,
+			      (long long)memory_held, err);
+			checks++;
+		}
+		memory_limit = 0;
+		checks++;
+	}
+	return checks;
+}
 
 // Work limits of every size: each run either finishes or stops with CPT_BUDGET_EXCEEDED.
 static int test_budgets(void) {
@@ -1280,6 +1323,7 @@ int main(void) {
 	}
 	checks += test_extreme_arguments();
 	checks += test_fpop();
+	checks += test_memory_account();
 	checks += test_budgets();
 	checks += test_binseg_budget();
 	checks += test_binseg_heap();

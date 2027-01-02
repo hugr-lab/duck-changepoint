@@ -18,7 +18,7 @@ static int out_of_memory(char *err, const char *what) {
 }
 
 void cpt_bkps_free(cpt_bkps *b) {
-	free(b->pos);
+	cpt_free(b->pos);
 	b->pos = NULL;
 	b->count = 0;
 }
@@ -158,11 +158,11 @@ typedef struct {
 } pelt_ws;
 
 static void pelt_ws_free(pelt_ws *w) {
-	free(w->F);
-	free(w->prev);
-	free(w->R);
-	free(w->dead_from);
-	free(w->vals);
+	cpt_free(w->F);
+	cpt_free(w->prev);
+	cpt_free(w->R);
+	cpt_free(w->dead_from);
+	cpt_free(w->vals);
 }
 
 // Inlined into both callers (cpt_pelt and pelt_many): inlined, the compiler sees five fresh allocations
@@ -369,9 +369,9 @@ typedef struct {
 } fpop_ws;
 
 static void fpop_pieces_free(fpop_pieces *p) {
-	free(p->lo);
-	free(p->hi);
-	free(p->owner);
+	cpt_free(p->lo);
+	cpt_free(p->hi);
+	cpt_free(p->owner);
 }
 
 // Room for cap pieces; whether all three arrays could grow.
@@ -380,11 +380,17 @@ static int fpop_pieces_reserve(fpop_pieces *p, int64_t cap) {
 		return 1;
 	}
 	double *lo = (double *)cpt_realloc_array(p->lo, (size_t)cap, sizeof(double));
-	p->lo = lo ? lo : p->lo;
+	if (lo) {
+		p->lo = lo;
+	}
 	double *hi = (double *)cpt_realloc_array(p->hi, (size_t)cap, sizeof(double));
-	p->hi = hi ? hi : p->hi;
+	if (hi) {
+		p->hi = hi;
+	}
 	int64_t *owner = (int64_t *)cpt_realloc_array(p->owner, (size_t)cap, sizeof(int64_t));
-	p->owner = owner ? owner : p->owner;
+	if (owner) {
+		p->owner = owner;
+	}
 	if (!lo || !hi || !owner) {
 		return 0;
 	}
@@ -405,13 +411,13 @@ static void fpop_pieces_push(fpop_pieces *p, double lo, double hi, int64_t owner
 }
 
 static void fpop_ws_free(fpop_ws *w) {
-	free(w->F);
-	free(w->prev);
-	free(w->cand);
-	free(w->vals);
-	free(w->set_lo);
-	free(w->set_hi);
-	free(w->seen);
+	cpt_free(w->F);
+	cpt_free(w->prev);
+	cpt_free(w->cand);
+	cpt_free(w->vals);
+	cpt_free(w->set_lo);
+	cpt_free(w->set_hi);
+	cpt_free(w->seen);
 	fpop_pieces_free(&w->cur);
 	fpop_pieces_free(&w->next);
 }
@@ -590,10 +596,10 @@ typedef struct {
 } pelt_shared;
 
 static void pelt_shared_free(pelt_shared *sh) {
-	free(sh->cval);
-	free(sh->seen);
-	free(sh->uni);
-	free(sh->buf);
+	cpt_free(sh->cval);
+	cpt_free(sh->seen);
+	cpt_free(sh->uni);
+	cpt_free(sh->buf);
 }
 
 static int pelt_shared_alloc(pelt_shared *sh, int64_t n, char *err) {
@@ -935,8 +941,8 @@ static int binseg_alloc(binseg_segment **segs, binseg_heap *h, int64_t n, int64_
 	h->idx = (int64_t *)cpt_malloc_array((size_t)(n / m + 1), sizeof(int64_t));
 	h->count = 0;
 	if (!*segs || !h->idx) {
-		free(*segs);
-		free(h->idx);
+		cpt_free(*segs);
+		cpt_free(h->idx);
 		return out_of_memory(err, "the segment list");
 	}
 	return 0;
@@ -966,8 +972,8 @@ int cpt_binseg(const cpt_cost *cost, int64_t n, int64_t n_bkps, double pen, int6
 	if (rc == 0) {
 		rc = binseg_collect(segs, n_segs, out, err);
 	}
-	free(segs);
-	free(h.idx);
+	cpt_free(segs);
+	cpt_free(h.idx);
 	return rc;
 }
 
@@ -1000,9 +1006,9 @@ typedef struct {
 } dynp_ws;
 
 static void dynp_ws_free(dynp_ws *w) {
-	free(w->prev_row);
-	free(w->cur_row);
-	free(w->arg);
+	cpt_free(w->prev_row);
+	cpt_free(w->cur_row);
+	cpt_free(w->arg);
 }
 
 static int dynp_ws_alloc(dynp_ws *w, int64_t n, int64_t n_seg, char *err) {
@@ -1306,7 +1312,7 @@ static void crops_stack_free(crops_stack *st) {
 	for (int64_t i = 0; i < st->count; i++) {
 		cpt_bkps_free(&st->items[i].result);
 	}
-	free(st->items);
+	cpt_free(st->items);
 }
 
 // Pop and process intervals until the stack is empty, running ahead whenever the top one needs a result.
@@ -1358,7 +1364,7 @@ void cpt_crops_free(cpt_crops_entry *entries, int64_t count) {
 	for (int64_t i = 0; i < count; i++) {
 		cpt_bkps_free(&entries[i].bkps);
 	}
-	free(entries);
+	cpt_free(entries);
 }
 
 int cpt_crops(const cpt_cost *cost, int64_t n, double pen_min, double pen_max, int64_t min_size,

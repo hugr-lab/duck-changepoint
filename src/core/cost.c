@@ -29,9 +29,9 @@ static void prefix_free(void *ctx) {
 	if (!c) {
 		return;
 	}
-	free(c->s1);
-	free(c->s2);
-	free(c);
+	cpt_free(c->s1);
+	cpt_free(c->s2);
+	cpt_free(c);
 }
 
 static double mean_of(const double *x, int64_t n) {

@@ -460,7 +460,8 @@ twice as slow as above; that change touches no other row.
 0.788 s and 3.3 s.
 
 Peak memory for one series of 1e6 points is about 55 MB with l2 and 285 MB with l1, whose wavelet
-matrix keeps ⌈log₂ n⌉ levels of 12 bytes per point.
+matrix keeps ⌈log₂ n⌉ levels of 12 bytes per point. It counts against DuckDB's `memory_limit` (see
+[Limits and cancellation](#limits-and-cancellation)).
 
 PELT runs in linear expected time when the number of change points grows with n. With only a few
 change points in a very long series, little can be pruned inside the long segments and the run time
@@ -480,6 +481,17 @@ series in the same vector stops at its first step. A query over 32 series of 40,
 change each (l2 PELT, no work limit), which runs for 46 s on an Apple M-series laptop, stops 0.02 s
 after an interrupt; so does `l1` PELT on one series of 200,000 points. (On the stable C API build of the `v1.5.x` branch a running call cannot be
 interrupted; see [#2](https://github.com/hugr-lab/duck-changepoint/issues/2).)
+
+**Memory.** On DuckDB 2.0 the memory a call works in (the cost's index, the algorithm's arrays) is
+reserved in DuckDB's buffer pool while the call runs: it counts against `memory_limit`, shows in
+`duckdb_memory()` under the tag `EXTENSION`, and DuckDB evicts its caches to make room for it. A call that
+does not fit stops with an error that says so (`cpt_pelt: out of memory building l1 index for n = 1000000;
+the memory of a cpt_* call counts against memory_limit`). Calls in concurrent queries each need their own:
+four l1 calls on 1e6 points reserve about 1.15 GB together. Blocks under 64 KiB are not reserved (a
+reservation per small block cost 8% on many short series), nor is the memory of the index updates below,
+which run without a query, nor on the Wasm builds other than `wasm_eh`, which are built without the
+exception support a refusal needs. On the `v1.5.x` branch (stable C API) the extension cannot reach the buffer
+pool, and its memory is outside `memory_limit`.
 
 One exception on DuckDB 2.0: when a table has an index over a `cpt_*` expression, DuckDB updates the index
 when an insert, update or delete commits, and runs the expression there without the query. Those calls

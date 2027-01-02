@@ -1,0 +1,41 @@
+# name: test/sql/cpt_memory.test
+# description: the memory of a cpt_* call counts against memory_limit: a call that does not fit is refused
+#   with the memory_limit message, calls that fit run, and nothing stays reserved (tag EXTENSION) afterwards
+# group: [cpt]
+
+require cpt
+
+# 500,000 points. The l1 index keeps ceil(log2 n) = 19 levels of 12 bytes per point: about 114 MB.
+statement ok
+CREATE TABLE s AS SELECT list(((i // 600) % 7)::DOUBLE + (i % 97) / 97.0 ORDER BY i) AS xs FROM range(500000) r(i);
+
+statement ok
+SET cpt_max_evaluations = 0;
+
+statement ok
+SET memory_limit = '64MB';
+
+statement error
+SELECT len(cpt_binseg(xs, 'l1', 3)) FROM s;
+----
+counts against memory_limit
+
+# l2 keeps 16 bytes per point (8 MB): it fits
+query I
+SELECT len(cpt_binseg(xs, 'l2', 3)) FROM s;
+----
+4
+
+statement ok
+SET memory_limit = '1GB';
+
+query I
+SELECT len(cpt_binseg(xs, 'l1', 3)) FROM s;
+----
+4
+
+# nothing stays reserved after the calls
+query I
+SELECT coalesce(sum(memory_usage_bytes), 0) FROM duckdb_memory() WHERE tag = 'EXTENSION';
+----
+0

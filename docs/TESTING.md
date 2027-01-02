@@ -27,6 +27,7 @@
 | `cpt_crops.test` | sweep covers PELT, ordering, reproducibility, min_size |
 | `cpt_segment_stats.test` | statistics, README examples for labelling rows |
 | `cpt_online.test` | online detector: backtest, chained updates (including one point at a time) equal the backtest, a state table, given baseline, NULLs and errors, work limit |
+| `cpt_memory.test` | the memory of a call counts against `memory_limit`: refused past it with the `memory_limit` message, calls that fit run, nothing reserved afterwards (the `EXTENSION` figure during a call was measured by hand, see #51) |
 | `cpt_limits.test` | `cpt_max_evaluations`: default, error messages per function, l1 weighting, 0 = no limit, RESET |
 | `cpt_threads.test` | 1,000,000 series in 9 row groups: every function and cost on 8 threads gives the same result as on 1 thread |
 | `cpt_index.test` | an index over a `cpt_*` expression: built over existing rows, maintained by inserts (no query context) |
@@ -64,7 +65,11 @@ The detector also takes part in the fault injection and in the work-limit tests.
 ## Out-of-memory paths
 
 Allocation in `src/core` goes through `cpt_malloc`, `cpt_calloc` and `cpt_realloc`
-(`src/include/cpt_alloc.h`), which are plain libc calls in normal builds. `test_core` is built with
+(`src/include/cpt_alloc.h`): libc calls whose blocks are charged to a memory account, the running query's
+buffer pool in the extension, and given back by `cpt_free`. `test_core` keeps its own account and
+charges every block (the extension only those of 64 KiB or more): after each run through all algorithms
+the account must be back at zero, which a block freed with `free` instead of `cpt_free` breaks, and under
+a limit below what the run needs it must stop with "out of memory" and still give everything back. `test_core` is built with
 `-DCPT_FAULT_INJECTION`. For every cost, it makes the 1st, 2nd, 3rd, … allocation of a run through all
 algorithms fail, until a run completes without a failure. Every injected failure must give an "out of
 memory" error. ASan and LSan (Linux CI) and macOS `leaks` (`make leak_check`) check that each of

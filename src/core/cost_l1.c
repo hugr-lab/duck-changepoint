@@ -46,17 +46,17 @@ void cpt_cost_l1_free(void *ctx) {
 		return;
 	}
 	for (int l = 0; c->rank0 && l < c->levels; l++) {
-		free(c->rank0[l]);
+		cpt_free(c->rank0[l]);
 	}
 	for (int l = 0; c->psum && l <= c->levels; l++) {
-		free(c->psum[l]);
+		cpt_free(c->psum[l]);
 	}
-	free(c->rank0);
-	free(c->psum);
-	free(c->zeros);
-	free(c->sorted);
-	free(c->total);
-	free(c);
+	cpt_free(c->rank0);
+	cpt_free(c->psum);
+	cpt_free(c->zeros);
+	cpt_free(c->sorted);
+	cpt_free(c->total);
+	cpt_free(c);
 }
 
 static int levels_for(int64_t n) {
@@ -134,8 +134,8 @@ typedef struct {
 
 static void radix_ws_free(radix_ws *w) {
 	for (int i = 0; i < 2; i++) {
-		free(w->key[i]);
-		free(w->idx[i]);
+		cpt_free(w->key[i]);
+		cpt_free(w->idx[i]);
 	}
 }
 
@@ -262,8 +262,8 @@ static int build_levels(l1_ctx *c, const double *x, char *err) {
 	if (rc == 0) {
 		build_all_levels(c, cur, next);
 	}
-	free(cur);
-	free(next);
+	cpt_free(cur);
+	cpt_free(next);
 	return rc;
 }
 

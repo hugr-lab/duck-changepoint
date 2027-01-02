@@ -55,10 +55,14 @@ Use `rtk` as a command prefix in this environment (see the user's global instruc
 - Every C and C++ function stays at CRAP < 10 (`make crap`): small, single-purpose functions; core allocation
   through `cpt_malloc`/`cpt_calloc`/`cpt_realloc` so fault injection reaches the out-of-memory paths;
   arrays through `cpt_malloc_array` and friends, whose size products cannot wrap.
+- Free core memory with `cpt_free`, never `free`: blocks of 64 KiB or more are charged to the running
+  query's buffer pool (memory_limit, `duckdb_memory()` tag EXTENSION), and `cpt_free` gives the charge
+  back. `test_core` checks that every run returns its account to zero.
 - No mutable global or static state in src/: calls run concurrently on DuckDB's threads
-  (`make test_threads`, `test/sql/cpt_threads.test`). The one exception is the `thread_local` in
-  `src/cpp/cpt_query.cpp`, which hands a call its own query for the length of that call (the C API offers
-  no other way); do not keep a query anywhere else, least of all in bind data.
+  (`make test_threads`, `test/sql/cpt_threads.test`). The one exception is the `thread_local`s in
+  `src/cpp/cpt_query.cpp`, which hand a call its own query, and that query's buffer pool with what the
+  call has reserved there, for the length of that call (the C API offers no other way); do not keep a
+  query anywhere else, least of all in bind data.
 - New loops must charge `cpt_budget` (see algo.c): the charge is where `cpt_max_evaluations` bounds
   the work and where a running call learns that its query was interrupted (`cpt_query.h`).
 - Without `OVERRIDE_GIT_DESCRIBE=v2.0.1` (set in the Makefile) a DuckDB 2.0 build is stamped with the
