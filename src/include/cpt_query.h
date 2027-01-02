@@ -16,6 +16,10 @@ void cpt_wrap_running_query(duckdb_scalar_function function);
 // over a cpt_* expression (insert, update and delete at commit, uniqueness checks) without a query.
 void *cpt_running_query(void);
 
+// Whether the running query's buffer pool refused the running call memory (memory_limit), as opposed to an
+// out of memory the limit does not explain (an allocation too large to address, or malloc failing).
+int cpt_memory_refused(void);
+
 // Whether the query has been interrupted: cpt_budget.interrupted, with the query as interrupt_ctx. NULL
 // is never interrupted.
 int cpt_query_interrupted(void *query);

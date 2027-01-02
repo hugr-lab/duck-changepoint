@@ -1,6 +1,6 @@
 # name: test/sql/cpt_memory.test
-# description: the memory of a cpt_* call counts against memory_limit: reserved in DuckDB's buffer pool while
-#   the call runs (duckdb_memory(), tag EXTENSION), refused past the limit, and given back afterwards
+# description: the memory of a cpt_* call counts against memory_limit: a call that does not fit is refused
+#   with the memory_limit message, calls that fit run, and nothing stays reserved (tag EXTENSION) afterwards
 # group: [cpt]
 
 require cpt

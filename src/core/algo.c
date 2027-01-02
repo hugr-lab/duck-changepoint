@@ -380,11 +380,17 @@ static int fpop_pieces_reserve(fpop_pieces *p, int64_t cap) {
 		return 1;
 	}
 	double *lo = (double *)cpt_realloc_array(p->lo, (size_t)cap, sizeof(double));
-	p->lo = lo ? lo : p->lo;
+	if (lo) {
+		p->lo = lo;
+	}
 	double *hi = (double *)cpt_realloc_array(p->hi, (size_t)cap, sizeof(double));
-	p->hi = hi ? hi : p->hi;
+	if (hi) {
+		p->hi = hi;
+	}
 	int64_t *owner = (int64_t *)cpt_realloc_array(p->owner, (size_t)cap, sizeof(int64_t));
-	p->owner = owner ? owner : p->owner;
+	if (owner) {
+		p->owner = owner;
+	}
 	if (!lo || !hi || !owner) {
 		return 0;
 	}

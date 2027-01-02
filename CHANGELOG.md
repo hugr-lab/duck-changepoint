@@ -6,7 +6,8 @@
   DuckDB's buffer pool while the call runs (`duckdb_memory()`, tag `EXTENSION`), and a call that does
   not fit stops with an out-of-memory error instead of growing the process past the limit. Before, four
   concurrent `l1` calls on 1e6 points under `memory_limit = '200MB'` took 1.2 GB beside the pool; now they
-  are refused, and under 2 GB they show as 1.15 GB of `EXTENSION`. Blocks under 64 KiB are not reserved.
+  are refused, and under 2 GB they show as 1.15 GB of `EXTENSION`. Blocks under 64 KiB are not reserved,
+  nor is anything on the Wasm builds other than `wasm_eh` (no exception support there).
   The `v1.5.x` build (stable C API) keeps its memory outside the pool.
 
 ## 0.2.0 (December 2026)

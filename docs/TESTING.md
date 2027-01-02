@@ -27,7 +27,7 @@
 | `cpt_crops.test` | sweep covers PELT, ordering, reproducibility, min_size |
 | `cpt_segment_stats.test` | statistics, README examples for labelling rows |
 | `cpt_online.test` | online detector: backtest, chained updates (including one point at a time) equal the backtest, a state table, given baseline, NULLs and errors, work limit |
-| `cpt_memory.test` | the memory of a call counts against `memory_limit`: refused past it (the error says so), reserved under `EXTENSION` while it runs, nothing left reserved after |
+| `cpt_memory.test` | the memory of a call counts against `memory_limit`: refused past it with the `memory_limit` message, calls that fit run, nothing reserved afterwards (the `EXTENSION` figure during a call was measured by hand, see #51) |
 | `cpt_limits.test` | `cpt_max_evaluations`: default, error messages per function, l1 weighting, 0 = no limit, RESET |
 | `cpt_threads.test` | 1,000,000 series in 9 row groups: every function and cost on 8 threads gives the same result as on 1 thread |
 | `cpt_index.test` | an index over a `cpt_*` expression: built over existing rows, maintained by inserts (no query context) |

@@ -472,7 +472,8 @@ does not fit stops with an error that says so (`cpt_pelt: out of memory building
 the memory of a cpt_* call counts against memory_limit`). Calls in concurrent queries each need their own:
 four l1 calls on 1e6 points reserve about 1.15 GB together. Blocks under 64 KiB are not reserved (a
 reservation per small block cost 8% on many short series), nor is the memory of the index updates below,
-which run without a query. On the `v1.5.x` branch (stable C API) the extension cannot reach the buffer
+which run without a query, nor on the Wasm builds other than `wasm_eh`, which are built without the
+exception support a refusal needs. On the `v1.5.x` branch (stable C API) the extension cannot reach the buffer
 pool, and its memory is outside `memory_limit`.
 
 One exception on DuckDB 2.0: when a table has an index over a `cpt_*` expression, DuckDB updates the index

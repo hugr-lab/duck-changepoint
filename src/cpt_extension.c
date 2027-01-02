@@ -109,7 +109,7 @@ void cpt_report_error(duckdb_function_info info, const char *function, int rc, c
 		         function, err, budget_hint(function));
 	} else if (rc == CPT_INTERRUPTED) {
 		snprintf(msg, sizeof(msg), "%s: %s", function, err);
-	} else if (strstr(err, "out of memory")) {
+	} else if (cpt_memory_refused()) {
 		snprintf(msg, sizeof(msg), "%s: %s; the memory of a cpt_* call counts against memory_limit (SET memory_limit)",
 		         function, err);
 	} else {

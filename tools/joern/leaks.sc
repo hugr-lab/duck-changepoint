@@ -16,7 +16,7 @@ import io.shiftleft.semanticcpg.language.*
 // Releases, plus hand-overs to DuckDB, which frees the pointer through the delete callback it is given
 // (e.g. duckdb_scalar_function_set_bind_data(info, data, free)).
 val releaseCalls =
-  "free|cpt_.*_free|cpt_cost_destroy|cpt_crops_free|duckdb_destroy_.*|duckdb_.*_set_bind_data|duckdb_.*_set_extra_info"
+  "free|cpt_free|cpt_.*_free|cpt_cost_destroy|cpt_crops_free|duckdb_destroy_.*|duckdb_.*_set_bind_data|duckdb_.*_set_extra_info"
 
 def stripRef(code: String): String = code.stripPrefix("&").trim
 
@@ -87,8 +87,16 @@ def fieldOf(target: String): Option[String] =
       val released = m.ast.isCall.name(releaseCalls).argument.code.l.map(stripRef).contains(target)
       val returned = m.ast.isReturn.ast.isIdentifier.name.l.contains(target)
       val fieldOwned = fieldOf(target).exists(releasedFields.contains)
+      // the realloc idiom `tmp = cpt_realloc(p, n); p = tmp;`, or handed out as `*out = tmp`, as in the pass above
+      val releasedInMethod = m.ast.isCall.name(releaseCalls).argument.code.l.map(stripRef).toSet
+      val aliased = m.assignment.l.exists { b =>
+        b.source.code == target &&
+          (releasedInMethod.contains(b.target.code) || fieldOf(b.target.code).exists(releasedFields.contains) ||
+            b.target.code.startsWith("*"))
+      }
       (m.name, a.lineNumber.getOrElse(-1), a.code.take(60),
-        if released then "released" else if returned then "returned" else if fieldOwned then "owned-by-struct" else "UNRELEASED")
+        if released then "released" else if returned then "returned" else if fieldOwned || aliased then "owned-by-struct"
+        else "UNRELEASED")
     }
   println()
   println(s"call sites of allocating functions (${returningAllocators.toList.sorted.mkString(", ")}):")
