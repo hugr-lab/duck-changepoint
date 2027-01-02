@@ -37,8 +37,9 @@ thread_local bool running_refused = false;
 
 // A refusal arrives as an exception (ReserveMemory throws OutOfMemoryException). The Wasm side modules other
 // than wasm_eh are built without exception support, where the catch below is compiled out: there nothing is
-// reserved, as on the v1.5.x branch, rather than let the exception run through the C code.
-#if defined(__EMSCRIPTEN__) && !defined(__USING_WASM_EXCEPTIONS__)
+// reserved, as on the v1.5.x branch, rather than let the exception run through the C code. clang defines
+// __WASM_EXCEPTIONS__ with -fwasm-exceptions (wasm_eh), as emscripten's libunwind tests.
+#if defined(__EMSCRIPTEN__) && !defined(__WASM_EXCEPTIONS__)
 constexpr bool CAN_CATCH_REFUSAL = false;
 #else
 constexpr bool CAN_CATCH_REFUSAL = true;
