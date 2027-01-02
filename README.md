@@ -37,7 +37,24 @@ Further documentation: [docs/online.md](docs/online.md), [docs/examples-from-tal
 
 ## Installation
 
-From the DuckDB community extensions, on DuckDB 2.0:
+From the hugr-lab repository, on DuckDB 2.0.1 (Linux, macOS arm64 and Windows). Add the repository once
+on each machine:
+
+```sql
+SET allow_extension_repositories = 'allowed';
+CREATE EXTENSION REPOSITORY hugr WITH PREFIX 'https://extensions.hugr-lab.com/stable';
+```
+
+Then install and load `cpt` from it:
+
+```sql
+INSTALL cpt FROM hugr;
+LOAD cpt FROM hugr;
+```
+
+`LOAD` needs `FROM hugr` too: a plain `LOAD cpt` looks only for the community build.
+
+Or from the DuckDB community extensions, on DuckDB 2.0, where a new release can arrive later:
 
 ```sql
 INSTALL cpt FROM community;
