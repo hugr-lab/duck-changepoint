@@ -441,8 +441,9 @@ interrupt check for scalar functions in the DuckDB C API, which does not exist y
 pool, so the memory a call works in (the cost's index, the algorithm's arrays) is allocated beside it: it
 does not count against `memory_limit`, does not show in `duckdb_memory()`, and DuckDB cannot refuse it or
 evict its caches for it. One series of n points takes about 16 bytes per point for `l2`, `normal` and
-`poisson`, and 12 × ⌈log₂ n⌉ + 16 bytes per point for `l1` (about 285 MB at n = 1e6), plus the
-algorithm's arrays (PELT about 40 bytes per point). Calls in concurrent queries each need their own, so
+`poisson`, and 12 × ⌈log₂ n⌉ + 16 bytes per point for `l1` (256 MB at n = 1e6), plus the algorithm's
+arrays (PELT about 40 bytes per point; a whole `l1` PELT call on 1e6 points peaks at about 285 MB).
+Calls in concurrent queries each need their own, so
 four `l1` calls on 1e6 points hold about 1.2 GB however low `memory_limit` is. On a server with a memory
 budget, leave room for that beside the pool, or bound the series length. On DuckDB 2.0 (`main`) this
 memory is reserved in the buffer pool and counts against `memory_limit`.
